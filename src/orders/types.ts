@@ -170,6 +170,8 @@ export type OrderResult =
           allowanceMicros: number;
           payUrl: string;
           paymentRequired: PaymentRequired;
+          // Only when the order holds a window, so a caller can tell a release that dropped it
+          minutes?: number;
       }
     | {
           status: "paid";
@@ -179,6 +181,7 @@ export type OrderResult =
           kind: "start" | "extend";
           packageId: string;
           amountMicros: number;
+          minutes?: number;
           handleSha256?: string;
           allowanceMicros?: number;
           firstUse?: boolean;

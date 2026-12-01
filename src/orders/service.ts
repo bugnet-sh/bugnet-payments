@@ -529,6 +529,7 @@ async function paid(
         packageId: o.packageId,
         amountMicros: o.amountMicros,
     };
+    if (o.minutes !== null) out.minutes = o.minutes;
     if (o.handleSha256 !== null) out.handleSha256 = o.handleSha256;
     if (payment !== null) out.paymentResponse = settleResponse(payment);
     if (o.allowanceMicros > 0) {
@@ -587,6 +588,7 @@ async function paymentRequired(
         payUrl: payUrlFor(d.challenge.publicUrl, o.id),
         paymentRequired: await challengeFor(o, d.challenge, d.hints, d.log),
     };
+    if (o.minutes !== null) out.minutes = o.minutes;
     return claim === undefined ? out : { ...out, claim };
 }
 

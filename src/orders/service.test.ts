@@ -945,6 +945,60 @@ describe("order minutes", () => {
         expect(app.rpc.calls.sendTransaction ?? 0).toBe(sentBefore);
     });
 
+    it("echoes the window in the payment_required and paid answers", async () => {
+        await withMinutes(true, async () => {
+            const key = KEY + "minutes-echo";
+            const created = await post(
+                app,
+                "/v1/orders",
+                create({ minutes: 60, description: WINDOW, idempotencyKey: key }),
+            );
+            expect(created.body).toMatchObject({ status: "payment_required", minutes: 60 });
+            const replay = await post(
+                app,
+                "/v1/orders",
+                create({ minutes: 60, description: WINDOW, idempotencyKey: key }),
+            );
+            expect(replay.body).toMatchObject({ status: "payment_required", minutes: 60 });
+            const byClaim = await post(app, "/v1/orders", {
+                orderId: created.body.orderId,
+                claim: created.body.claim,
+            });
+            expect(byClaim.body).toMatchObject({ status: "payment_required", minutes: 60 });
+            const { order, claim } = await seedPaid({ minutes: 90, amountMicros: 29_000 });
+            const paid = await post(app, "/v1/orders", { orderId: order.id, claim });
+            expect(paid.body).toMatchObject({ status: "paid", orderId: order.id, minutes: 90 });
+        });
+    });
+
+    it("answers an order without minutes with exactly today's fields", async () => {
+        for (const on of [false, true]) {
+            const created = await withMinutes(on, () => post(app, "/v1/orders", create()));
+            expect(Object.keys(created.body)).toEqual([
+                "status",
+                "orderId",
+                "kind",
+                "allowanceMicros",
+                "payUrl",
+                "paymentRequired",
+                "claim",
+            ]);
+            const { order, claim } = await seedPaid();
+            const paid = await withMinutes(on, () =>
+                post(app, "/v1/orders", { orderId: order.id, claim }),
+            );
+            expect(Object.keys(paid.body)).toEqual([
+                "status",
+                "orderId",
+                "orderToken",
+                "payer",
+                "kind",
+                "packageId",
+                "amountMicros",
+            ]);
+        }
+    });
+
     it.each([10, 60, 1440])("stores %i minutes on a start while the switch is on", async (m) => {
         const r = await withMinutes(true, () =>
             post(app, "/v1/orders", create({ minutes: m, description: WINDOW })),
