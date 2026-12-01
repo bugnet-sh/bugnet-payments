@@ -145,6 +145,7 @@ function requestSchema(maxAmountMicros: number): z.ZodType<OrderRequest> {
             allowanceMicros: z.int().min(0).optional(),
             feeMicros: z.int().min(0).optional(),
             x402: x402Schema.optional(),
+            minutes: z.int().min(10).max(1440).optional(),
         })
         .refine((r) => isPaidRetry(r) || hasTerms(r))
         .refine(
@@ -155,6 +156,7 @@ function requestSchema(maxAmountMicros: number): z.ZodType<OrderRequest> {
                 r.kind !== "extend" ||
                 (r.allowanceMicros === undefined && r.feeMicros === undefined),
         )
+        .refine((r) => r.minutes === undefined || r.kind === undefined || r.kind === "start")
         .refine((r) => (r.feeMicros ?? 0) === 0 || (r.allowanceMicros ?? 0) > 0)
         .refine((r) => r.x402 === undefined || (r.allowanceMicros ?? 0) > 0)
         .refine(
@@ -218,6 +220,10 @@ export async function handleOrderRequest(
     const parsed = requestSchema(d.settings.orders.max_amount_micros).safeParse(body);
     if (!parsed.success) return refused("bad_request");
     const r = parsed.data;
+    // Until the router signs and enforces minutes, a window would be paid for and not granted
+    if (r.minutes !== undefined && !d.settings.router.minutes_claim) {
+        return refused("minutes_not_enabled");
+    }
     const key =
         r.idempotencyKey !== undefined &&
         r.idempotencyKey.length >= d.settings.orders.min_idempotency_key_length
@@ -272,6 +278,7 @@ async function create(
         allowanceMicros: plan?.allowanceMicros ?? 0,
         feeMicros: plan?.feeMicros ?? 0,
         x402Setup: plan?.setup ?? null,
+        minutes: r.minutes ?? null,
     } as const;
     let order: OrderRow;
     try {
@@ -292,7 +299,12 @@ async function create(
         if (winner === null) throw err;
         return { order: winner, idempotencyHit: true };
     }
-    d.log.info("order created", { orderId: id, kind: order.kind, packageId: order.packageId });
+    d.log.info("order created", {
+        orderId: id,
+        kind: order.kind,
+        packageId: order.packageId,
+        ...(order.minutes === null ? {} : { minutes: order.minutes }),
+    });
     return paymentRequired(d, order, claim);
 }
 
@@ -306,6 +318,10 @@ async function answerFound(
 ): Promise<OrderResult> {
     if (termsDiffer(r, order)) {
         return refused(idempotencyHit ? "idempotency_conflict" : "terms_mismatch", order.id);
+    }
+    // A window stored while the switch was on is neither paid nor signed while it is off
+    if (order.minutes !== null && !d.settings.router.minutes_claim) {
+        return refused("minutes_not_enabled", order.id);
     }
     let authorized = false;
     if (r.payment !== undefined) {
@@ -348,6 +364,7 @@ function termsDiffer(r: OrderRequest, o: OrderRow): boolean {
         (r.handleSha256 !== undefined && r.handleSha256 !== o.handleSha256) ||
         (r.allowanceMicros !== undefined && r.allowanceMicros !== o.allowanceMicros) ||
         (r.feeMicros !== undefined && r.feeMicros !== o.feeMicros) ||
+        (r.minutes !== undefined && r.minutes !== o.minutes) ||
         !sameSetupTerms(r.x402, o.x402Setup)
     );
 }
@@ -498,7 +515,11 @@ async function paid(
             claimsFor(
                 o,
                 tokenExpiresAt,
-                { allowance: d.settings.router.allowance_claim, fee: d.settings.router.fee_claim },
+                {
+                    allowance: d.settings.router.allowance_claim,
+                    fee: d.settings.router.fee_claim,
+                    minutes: d.settings.router.minutes_claim,
+                },
                 proof,
                 d.settings.router.token_issued_at ? (redeemedAt ?? undefined) : undefined,
             ),

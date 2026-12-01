@@ -47,7 +47,7 @@ export type ValidCreate = Required<
 > &
     Pick<
         OrderRequest,
-        "handleSha256" | "allowanceMicros" | "feeMicros" | "x402" | "idempotencyKey"
+        "handleSha256" | "allowanceMicros" | "feeMicros" | "x402" | "idempotencyKey" | "minutes"
     >;
 
 type Refused = Extract<OrderResult, { status: "refused" }>;

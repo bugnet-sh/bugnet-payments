@@ -143,6 +143,7 @@ export interface OrderRequest {
     allowanceMicros?: number;
     feeMicros?: number;
     x402?: X402Setup;
+    minutes?: number;
 }
 
 export type RefusalReason =
@@ -156,6 +157,7 @@ export type RefusalReason =
     | "payment_late"
     | "token_expired"
     | "paid_claim_required"
+    | "minutes_not_enabled"
     | X402CreateRefusal;
 
 export type OrderResult =

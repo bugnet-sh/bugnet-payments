@@ -823,6 +823,227 @@ describe("x402 payment from _meta", () => {
     });
 });
 
+describe("order minutes", () => {
+    const WINDOW = "Bugnet sandbox 2 vCPU / 2 GiB, 60 min";
+
+    async function withMinutes<T>(on: boolean, run: () => Promise<T>): Promise<T> {
+        const flag = app.settings.router;
+        const was = flag.minutes_claim;
+        flag.minutes_claim = on;
+        try {
+            return await run();
+        } finally {
+            flag.minutes_claim = was;
+        }
+    }
+
+    async function orderCount(): Promise<number> {
+        const r = await app.pool.query<{ n: number }>("select count(*)::int as n from orders");
+        return r.rows[0]!.n;
+    }
+
+    it("is off by default", () => {
+        expect(app.settings.router.minutes_claim).toBe(false);
+    });
+
+    it.each([
+        ["below 10", { minutes: 9 }],
+        ["zero", { minutes: 0 }],
+        ["negative", { minutes: -60 }],
+        ["above 1440", { minutes: 1441 }],
+        ["fractional", { minutes: 60.5 }],
+        ["a string", { minutes: "60" }],
+        ["null", { minutes: null }],
+        [
+            "on an extend",
+            { kind: "extend", packageId: "ext-10m", handleSha256: HANDLE, minutes: 60 },
+        ],
+        [
+            "on an allowance",
+            {
+                kind: "allowance",
+                packageId: "x402-allowance",
+                handleSha256: HANDLE,
+                amountMicros: 1_003_000,
+                allowanceMicros: 1_000_000,
+                feeMicros: 3_000,
+                minutes: 60,
+            },
+        ],
+    ])("refuses minutes %s as bad_request", async (_n, over) => {
+        for (const on of [true, false]) {
+            const before = await orderCount();
+            const r = await withMinutes(on, () =>
+                post(app, "/v1/orders", { ...create(), ...over }),
+            );
+            expect(r.status).toBe(400);
+            expect(r.body).toEqual({ status: "refused", reason: "bad_request" });
+            expect(await orderCount()).toBe(before);
+        }
+    });
+
+    it("refuses a start that names minutes while the switch is off, before any order", async () => {
+        const before = await orderCount();
+        const key = KEY + "minutes-off";
+        const r = await post(app, "/v1/orders", create({ minutes: 60, idempotencyKey: key }));
+        expect(r.status).toBe(200);
+        expect(r.body).toEqual({ status: "refused", reason: "minutes_not_enabled" });
+        expect(await orderCount()).toBe(before);
+        const replay = await post(app, "/v1/orders", create({ idempotencyKey: key }));
+        expect(replay.body.status).toBe("payment_required");
+    });
+
+    it("refuses a paid retry that names minutes while the switch is off", async () => {
+        const { order, claim } = await seedPaid({ minutes: 60 });
+        const r = await post(app, "/v1/orders", { orderId: order.id, claim, minutes: 60 });
+        expect(r.status).toBe(200);
+        expect(r.body).toEqual({ status: "refused", reason: "minutes_not_enabled" });
+        expect(await stateOf(order.id)).toBe("paid");
+    });
+
+    it("never signs a stored window while the switch is off, so the unredeemed refund runs", async () => {
+        const { order, claim } = await seedPaid({ minutes: 60 });
+        const r = await post(app, "/v1/orders", { orderId: order.id, claim });
+        expect(r.status).toBe(200);
+        expect(r.body).toEqual({
+            status: "refused",
+            orderId: order.id,
+            reason: "minutes_not_enabled",
+        });
+        expect(await stateOf(order.id)).toBe("paid");
+        const unpaid = await seed({ minutes: 60 });
+        const ask = await post(app, "/v1/orders", {
+            orderId: unpaid.order.id,
+            claim: unpaid.claim,
+        });
+        expect(ask.body).toEqual({
+            status: "refused",
+            orderId: unpaid.order.id,
+            reason: "minutes_not_enabled",
+        });
+    });
+
+    it.each([10, 60, 1440])("stores %i minutes on a start while the switch is on", async (m) => {
+        const r = await withMinutes(true, () =>
+            post(app, "/v1/orders", create({ minutes: m, description: WINDOW })),
+        );
+        expect(r.status).toBe(200);
+        expect(r.body.status).toBe("payment_required");
+        expect(await findOrder(app.pool, r.body.orderId)).toMatchObject({
+            kind: "start",
+            minutes: m,
+            description: WINDOW,
+        });
+    });
+
+    it("stores no minutes on an order that names none", async () => {
+        for (const on of [true, false]) {
+            const r = await withMinutes(on, () => post(app, "/v1/orders", create()));
+            expect((await findOrder(app.pool, r.body.orderId))!.minutes).toBeNull();
+        }
+    });
+
+    it("refuses the same key with other minutes as idempotency_conflict", async () => {
+        await withMinutes(true, async () => {
+            const key = KEY + "minutes-replay";
+            const a = await post(app, "/v1/orders", create({ minutes: 60, idempotencyKey: key }));
+            const same = await post(
+                app,
+                "/v1/orders",
+                create({ minutes: 60, idempotencyKey: key }),
+            );
+            expect(same.body).toMatchObject({
+                status: "payment_required",
+                orderId: a.body.orderId,
+            });
+            const other = await post(
+                app,
+                "/v1/orders",
+                create({ minutes: 30, idempotencyKey: key }),
+            );
+            expect(other.body).toEqual({
+                status: "refused",
+                orderId: a.body.orderId,
+                reason: "idempotency_conflict",
+            });
+            const plain = await post(
+                app,
+                "/v1/orders",
+                create({ idempotencyKey: KEY + "minutes-plain" }),
+            );
+            const windowed = await post(
+                app,
+                "/v1/orders",
+                create({ minutes: 10, idempotencyKey: KEY + "minutes-plain" }),
+            );
+            expect(windowed.body).toEqual({
+                status: "refused",
+                orderId: plain.body.orderId,
+                reason: "idempotency_conflict",
+            });
+        });
+    });
+
+    it("refuses a paid retry with other minutes as terms_mismatch", async () => {
+        await withMinutes(true, async () => {
+            const windowed = await seedPaid({ minutes: 60 });
+            const plain = await seedPaid();
+            for (const [seeded, minutes] of [
+                [windowed, 30],
+                [windowed, 10],
+                [plain, 10],
+            ] as const) {
+                const r = await post(app, "/v1/orders", {
+                    orderId: seeded.order.id,
+                    claim: seeded.claim,
+                    minutes,
+                });
+                expect(r.body).toEqual({
+                    status: "refused",
+                    orderId: seeded.order.id,
+                    reason: "terms_mismatch",
+                });
+                expect(await stateOf(seeded.order.id)).toBe("paid");
+            }
+        });
+    });
+
+    it("signs the stored minutes into the start token while the switch is on", async () => {
+        await withMinutes(true, async () => {
+            const { order, claim } = await seedPaid({ minutes: 60, amountMicros: 19_855 });
+            const named = await post(app, "/v1/orders", { orderId: order.id, claim, minutes: 60 });
+            expect(named.body).toMatchObject({ status: "paid", orderId: order.id });
+            expect(tokenClaims(named.body.orderToken)).toEqual({
+                order_id: order.id,
+                kind: "start",
+                package_id: "pkg-test",
+                amount_micros: 19_855,
+                expires_at: after(600_000).toISOString(),
+                minutes: 60,
+            });
+            const unnamed = await post(app, "/v1/orders", { orderId: order.id, claim });
+            expect(unnamed.body.orderToken).toBe(named.body.orderToken);
+        });
+    });
+
+    it("signs a start without minutes byte for byte as before while the switch is on", async () => {
+        const { order, claim } = await seedPaid();
+        const off = await post(app, "/v1/orders", { orderId: order.id, claim });
+        const on = await withMinutes(true, () =>
+            post(app, "/v1/orders", { orderId: order.id, claim }),
+        );
+        expect(on.body.status).toBe("paid");
+        expect(on.body.orderToken).toBe(off.body.orderToken);
+        expect(Object.keys(tokenClaims(on.body.orderToken) as object)).toEqual([
+            "order_id",
+            "kind",
+            "package_id",
+            "amount_micros",
+            "expires_at",
+        ]);
+    });
+});
+
 describe("abandonOrder", () => {
     it("records the hint without changing state", async () => {
         const { order } = await seedPaid({ state: "redeemed" });

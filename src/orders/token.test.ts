@@ -19,9 +19,10 @@ const PAYER = getBase58Decoder().decode(Buffer.alloc(32, 9));
 const FEE_PAYER = getBase58Decoder().decode(Buffer.alloc(32, 5));
 const TX = getBase58Decoder().decode(Buffer.alloc(64, 3));
 const at = new Date("2026-11-06T12:10:00.000Z");
-const OFF = { allowance: false, fee: false };
-const ALLOWANCE = { allowance: true, fee: false };
-const BOTH = { allowance: true, fee: true };
+const OFF = { allowance: false, fee: false, minutes: false };
+const ALLOWANCE = { allowance: true, fee: false, minutes: false };
+const BOTH = { allowance: true, fee: true, minutes: false };
+const ALL = { allowance: true, fee: true, minutes: true };
 const START =
     "v1.eyJvcmRlcl9pZCI6Im9yZF9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImtpbmQiOiJzdGFydCIsInBhY2thZ2VfaWQiOiJjcHUtMi0yZy0xMG0iLCJhbW91bnRfbWljcm9zIjo1MDAwMCwiZXhwaXJlc19hdCI6IjIwMjYtMTEtMDZUMTI6MTA6MDAuMDAwWiJ9.xcufODyq28K0XzJqmS-uoAimARPU5c1e1hTXeCs3OHM7BojnuUSSuH0SYFTaRwkc2C4gfNrsSOdGAM5q8CU4Ag";
 const EXTEND =
@@ -194,6 +195,66 @@ describe("allowance_micros claim", () => {
     });
 });
 
+describe("minutes claim", () => {
+    const windowed = (over: Partial<OrderRow> = {}) =>
+        orderRow({
+            id: "ord_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            kind: "start",
+            packageId: "cpu-2-2g-10m",
+            amountMicros: 50_000,
+            handleSha256: null,
+            minutes: 60,
+            ...over,
+        });
+
+    it("signs minutes on a start token whose order has it while the claim is on", () => {
+        expect(claimsFor(windowed(), at, ALL).minutes).toBe(60);
+        expect(claimsFor(windowed({ minutes: 1440 }), at, ALL).minutes).toBe(1440);
+    });
+
+    it("keeps a token without minutes byte for byte what it is today", () => {
+        const plain = windowed({ minutes: null });
+        expect("minutes" in claimsFor(plain, at, ALL)).toBe(false);
+        expect(signOrderToken(orderKey(seed), claimsFor(plain, at, ALL))).toBe(START);
+        expect(signOrderToken(orderKey(seed), claimsFor(plain, at, OFF))).toBe(START);
+    });
+
+    it("never signs a windowed order without the claim", () => {
+        expect(() => claimsFor(windowed(), at, OFF)).toThrow("minutes");
+        expect(() => claimsFor(windowed(), at, BOTH)).toThrow("minutes");
+    });
+
+    it("never puts minutes on an extend token", () => {
+        const extend = orderRow({ kind: "extend", handleSha256: "ab".repeat(32), minutes: 60 });
+        expect("minutes" in claimsFor(extend, at, ALL)).toBe(false);
+    });
+
+    it("puts minutes after fee_micros and before the payer claims", () => {
+        const proof = { payer: PAYER, feePayer: FEE_PAYER, tx: TX };
+        const issued = new Date("2026-11-06T12:00:01.250Z");
+        const o = windowed({
+            payInto: "allowance",
+            allowanceMicros: 1_000_000,
+            feeMicros: 3_000,
+            amountMicros: 1_053_000,
+        });
+        expect(Object.keys(claimsFor(o, at, ALL, proof, issued))).toEqual([
+            "order_id",
+            "kind",
+            "package_id",
+            "amount_micros",
+            "expires_at",
+            "allowance_micros",
+            "fee_micros",
+            "minutes",
+            "payer",
+            "fee_payer",
+            "tx",
+            "issued_at",
+        ]);
+    });
+});
+
 describe("paymentProof", () => {
     it("returns the three values when all are canonical", () => {
         expect(paymentProof(PAYER, FEE_PAYER, TX)).toEqual({
@@ -219,6 +280,16 @@ const routerHasFee = ((): boolean => {
     try {
         return readFileSync(join(router, "internal/ordertoken/ordertoken.go"), "utf8").includes(
             'json:"fee_micros',
+        );
+    } catch {
+        return false;
+    }
+})();
+// The router that decodes minutes is built after this, so a router without it must refuse the claim
+const routerHasMinutes = ((): boolean => {
+    try {
+        return readFileSync(join(router, "internal/ordertoken/ordertoken.go"), "utf8").includes(
+            'json:"minutes',
         );
     } catch {
         return false;
@@ -306,6 +377,36 @@ describe.skipIf(!existsSync(join(router, "internal/ordertoken")) || !goAvailable
             expect(
                 runGoVector(router, feeToken({ fee_micros: 53_001 }), PUB, "malformed", now),
             ).toBe(0);
+        });
+
+        const minutesToken = (): string =>
+            signOrderToken(
+                orderKey(seed),
+                claimsFor(
+                    orderRow({
+                        id: "ord_ffffffffffffffffffffffffff",
+                        kind: "start",
+                        packageId: "cpu-2-2g-10m",
+                        amountMicros: 19_855,
+                        handleSha256: null,
+                        minutes: 60,
+                    }),
+                    at,
+                    ALL,
+                    { payer: PAYER, feePayer: FEE_PAYER, tx: TX },
+                    now,
+                ),
+            );
+
+        it.skipIf(routerHasMinutes)(
+            "a router without minutes refuses it, so minutes_claim stays off",
+            () => {
+                expect(runGoVector(router, minutesToken(), PUB, "malformed", now)).toBe(0);
+            },
+        );
+
+        it.skipIf(!routerHasMinutes)("accepts minutes on a start token", () => {
+            expect(runGoVector(router, minutesToken(), PUB, "ok", now)).toBe(0);
         });
     },
 );
