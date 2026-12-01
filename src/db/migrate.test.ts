@@ -81,9 +81,7 @@ describe("schema", () => {
         expect(versions.at(-1)).toBe("00008_order_minutes.sql");
         expect(versions.at(-2)).toBe("00007_deposit_write_offs.sql");
         expect(versions.at(-3)).toBe("00006_rpc.sql");
-        if ((await readdir("migrations")).includes("00005_deposits.sql")) {
-            expect(versions.at(-4)).toBe("00005_deposits.sql");
-        }
+        expect(versions.at(-4)).toBe("00005_deposits.sql");
     });
 
     it("skips macOS ._ metadata files and anything not named NNNNN_name.sql", async () => {

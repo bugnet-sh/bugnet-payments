@@ -151,11 +151,12 @@ describe("ensureDeposit", () => {
             b.toString("base64"),
             getBase58Decoder().decode(b),
         ]);
-        for (const value of Object.values(rows[0] as Record<string, unknown>)) {
-            if (Buffer.isBuffer(value)) expect([32, 64]).not.toContain(value.length);
-            if (typeof value === "string") {
-                for (const s of secrets) expect(value).not.toContain(s);
-            }
+        const values = Object.values(rows[0] as Record<string, unknown>);
+        for (const value of values.filter((v) => Buffer.isBuffer(v))) {
+            expect([32, 64]).not.toContain(value.length);
+        }
+        for (const value of values.filter((v) => typeof v === "string")) {
+            for (const s of secrets) expect(value).not.toContain(s);
         }
     });
 

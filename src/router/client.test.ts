@@ -423,28 +423,36 @@ describe("appends", () => {
         expect(Number(seen!.at!.seconds) * 1000).toBe(Date.parse("2026-11-07T10:00:00Z"));
     });
 
+    // Both appends answered with code, or with OK when code is undefined
+    async function appendBoth(code: Code | undefined) {
+        const answer = () => {
+            if (code !== undefined) throw new ConnectError("x", code);
+            return {};
+        };
+        const log = memoryLog();
+        const r = await router({ appendAllowanceEvent: answer, appendX402Resolved: answer });
+        const c = createRouterClient(xopts(r.url, { log }));
+        return {
+            results: [await c.appendAllowanceEvent(EVENT), await c.appendX402Resolved(RESOLVED)],
+            log,
+        };
+    }
+
     it.each([
         [undefined, "ok"],
         [Code.NotFound, "order_unknown"],
         [Code.InvalidArgument, "invalid"],
-        [Code.Unavailable, "retry"],
-        [Code.Internal, "retry"],
-    ] as const)(
-        "append results map OK, NotFound, InvalidArgument and others: %s",
-        async (code, want) => {
-            const answer = () => {
-                if (code !== undefined) throw new ConnectError("x", code);
-                return {};
-            };
-            const log = memoryLog();
-            const r = await router({ appendAllowanceEvent: answer, appendX402Resolved: answer });
-            const c = createRouterClient(xopts(r.url, { log }));
-            expect(await c.appendAllowanceEvent(EVENT)).toBe(want);
-            expect(await c.appendX402Resolved(RESOLVED)).toBe(want);
-            if (want === "retry") {
-                expect(log.lines.filter((l) => l.level === "warn")).toHaveLength(2);
-                expect(JSON.stringify(log.lines)).toContain(Code[code!]);
-            }
+    ] as const)("append results map OK, NotFound and InvalidArgument: %s", async (code, want) => {
+        expect((await appendBoth(code)).results).toEqual([want, want]);
+    });
+
+    it.each([Code.Unavailable, Code.Internal])(
+        "append results map other codes to retry with a warn each: %s",
+        async (code) => {
+            const { results, log } = await appendBoth(code);
+            expect(results).toEqual(["retry", "retry"]);
+            expect(log.lines.filter((l) => l.level === "warn")).toHaveLength(2);
+            expect(JSON.stringify(log.lines)).toContain(Code[code]);
         },
     );
 

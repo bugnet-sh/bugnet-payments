@@ -128,6 +128,20 @@ function snap(router: RouterTransport, name: string): EndpointSnapshot {
     return router.snapshot().endpoints.find((e) => e.name === name)!;
 }
 
+// The answers and the rejection reasons of settled calls, apart
+function outcomes(results: readonly PromiseSettledResult<unknown>[]): {
+    answers: unknown[];
+    reasons: unknown[];
+} {
+    const answers: unknown[] = [];
+    const reasons: unknown[] = [];
+    for (const r of results) {
+        if (r.status === "fulfilled") answers.push(r.value);
+        else reasons.push(r.reason);
+    }
+    return { answers, reasons };
+}
+
 function alarms(t: TestDeps): Record<string, unknown>[] {
     return t.log.lines.filter((l) => l.level === "alarm");
 }
@@ -851,18 +865,21 @@ describe("slots and floors", () => {
     });
 
     it("a stale answer is never returned", async () => {
-        for (const bFails of [false, true]) {
+        const staleFirst = async () => {
             const t = setup(2);
             await via(t, "rpc2", () => call(t.router, "getSlot", [{ commitment: "confirmed" }]));
             t.a.answer(() => rpcOk({ context: { slot: 940n }, value: 1n }));
-            if (bFails) t.b.answer(() => netFail());
-            const read = call(t.router, "getBalance", ["addr", { commitment: "confirmed" }]);
-            if (bFails) {
-                expect(reasonOf(await rejection(read))).toBe("stale");
-            } else {
-                expect(await read).toEqual(rpcOk({ context: { slot: 1_000n }, value: 5n }));
-            }
-        }
+            return t;
+        };
+        const read = (t: Setup) =>
+            call(t.router, "getBalance", ["addr", { commitment: "confirmed" }]);
+
+        const fresh = await staleFirst();
+        expect(await read(fresh)).toEqual(rpcOk({ context: { slot: 1_000n }, value: 5n }));
+
+        const failing = await staleFirst();
+        failing.b.answer(() => netFail());
+        expect(reasonOf(await rejection(read(failing)))).toBe("stale");
     });
 
     it("getBlockHeight below the height floor moves on", async () => {
@@ -1593,10 +1610,9 @@ describe("cursor affinity", () => {
             [1, 2, 3, 4].map(() => call(t.router.background, LISTING, page)),
         );
         expect(snap(t.router, "rpc2").laneRequests.background).toBeLessThanOrEqual(4);
-        for (const r of results) {
-            if (r.status === "fulfilled") expect(signaturesOf(r.value)).toEqual(["s4", "s5"]);
-            else expect(reasonOf(r.reason)).toBe("no_endpoint");
-        }
+        const { answers, reasons } = outcomes(results);
+        for (const a of answers) expect(signaturesOf(a)).toEqual(["s4", "s5"]);
+        for (const r of reasons) expect(reasonOf(r)).toBe("no_endpoint");
         const before = t.b.calls.length;
         await call(t.router, "getLatestBlockhash");
         expect(t.b.calls).toHaveLength(before + 1);
@@ -1625,10 +1641,9 @@ describe("cursor affinity", () => {
                 [1, 2, 3].map(() => call(t.router.background, LISTING, page)),
             );
             expect(snap(t.router, "rpc2").laneRequests.background).toBeLessThanOrEqual(4);
-            for (const r of results) {
-                if (r.status === "fulfilled") expect(signaturesOf(r.value)).toEqual(["s4", "s5"]);
-                else expect(reasonOf(r.reason)).toBe("no_endpoint");
-            }
+            const { answers, reasons } = outcomes(results);
+            for (const a of answers) expect(signaturesOf(a)).toEqual(["s4", "s5"]);
+            for (const r of reasons) expect(reasonOf(r)).toBe("no_endpoint");
             expect(results.some((r) => r.status === "fulfilled")).toBe(true);
         }
     });
@@ -1648,9 +1663,7 @@ describe("cursor affinity", () => {
         );
         expect(t.clock.ms).toBe(11_000);
         expect(t.b.calls.length - sent).toBeLessThanOrEqual(8);
-        for (const r of results) {
-            if (r.status === "fulfilled") expect(signaturesOf(r.value)).toEqual(["s4", "s5"]);
-        }
+        for (const a of outcomes(results).answers) expect(signaturesOf(a)).toEqual(["s4", "s5"]);
         expect(results.some((r) => r.status === "fulfilled")).toBe(true);
     });
 

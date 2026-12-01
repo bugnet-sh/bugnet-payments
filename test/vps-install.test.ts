@@ -1750,17 +1750,8 @@ describe("payments-backup.sh", () => {
                 (root) => writeFileSync(join(root, "pg_restore.exit"), "1"),
                 "payments-backup: pg_restore --list cannot read the dump of bugnet_payments; no dump was written\n",
             ],
-            [
-                "the run is stopped while the dump is checked",
-                (root) =>
-                    writeFileSync(
-                        join(root, "bin", "pg_restore"),
-                        '#!/usr/bin/env bash\nkill -TERM "$PPID"\nexit 1\n',
-                    ),
-                "",
-            ],
         ];
-        for (const [, breakIt, message] of cases) {
+        const failed = (breakIt: (root: string) => void) => {
             const server = fakeServer();
             mkdirSync(server.backups, { mode: 0o700 });
             writeFileSync(join(server.backups, old), "PGDMP old\n", { mode: 0o600 });
@@ -1768,9 +1759,16 @@ describe("payments-backup.sh", () => {
             const r = server.backup();
             expect(r.code).not.toBe(0);
             expect(r.out).toBe("");
-            if (message !== "") expect(r.err).toBe(message);
             expect(readdirSync(server.backups)).toEqual([old]);
-        }
+            return r;
+        };
+        for (const [, breakIt, message] of cases) expect(failed(breakIt).err).toBe(message);
+        const stoppedWhileChecked = (root: string) =>
+            writeFileSync(
+                join(root, "bin", "pg_restore"),
+                '#!/usr/bin/env bash\nkill -TERM "$PPID"\nexit 1\n',
+            );
+        failed(stoppedWhileChecked);
     });
 
     it("keeps the newest 14 dumps and leaves every other file alone", () => {

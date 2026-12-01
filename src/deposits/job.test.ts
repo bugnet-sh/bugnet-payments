@@ -1293,16 +1293,18 @@ describe("the hard stop and a scan that is catching up", () => {
 
         clock = at("00:16:00");
         const stops: number[] = [];
+        const expired: number[] = [];
         let sweeps = 0;
         while ((await orderOf()).state === "unpaid") {
             busyView();
             await tick();
             const d = await depositOf();
             if (d.hardStopAt !== null) stops.push(d.hardStopAt.getTime());
-            if (++sweeps % 15 === 0) expect((await sweep(sweepDeps(clock))).expired).toBe(0);
+            if (++sweeps % 15 === 0) expired.push((await sweep(sweepDeps(clock))).expired);
             expect(clock.getTime()).toBeLessThan(at("00:46:00").getTime());
             later(cfg.busy_every);
         }
+        expect(expired.filter((n) => n !== 0)).toEqual([]);
         const due = (await depositOf()).expiryDueAt!.getTime();
         expect(new Set(stops).size).toBeGreaterThan(1);
         expect(Math.max(...stops)).toBeLessThanOrEqual(due + cfg.expire_hard_max);
@@ -1327,14 +1329,16 @@ describe("the hard stop and a scan that is catching up", () => {
         chain.advance(1);
 
         clock = at("00:16:00");
+        const expired: number[] = [];
         let sweeps = 0;
         while ((await orderOf()).state === "unpaid") {
             busyView();
             await tick();
-            if (++sweeps % 15 === 0) expect((await sweep(sweepDeps(clock))).expired).toBe(0);
+            if (++sweeps % 15 === 0) expired.push((await sweep(sweepDeps(clock))).expired);
             expect(clock.getTime()).toBeLessThan(at("00:46:00").getTime());
             later(cfg.busy_every);
         }
+        expect(expired.filter((n) => n !== 0)).toEqual([]);
         expect((await orderOf()).state).toBe("settling");
         expect((await findPaymentByOrder(db.pool, ORDER_A))!.createdAt).toEqual(PAID_AT);
         expect((await transferOf(a1)).outcome).toBe("paid");
@@ -1541,12 +1545,12 @@ describe("expiry", () => {
     });
 
     it.each([
-        ["a cold order", false],
-        ["an allowance order", true],
-    ])("the deposit job expires after the grace and returns the money: %s", async (_, hot) => {
-        if (hot) await allowanceReady();
-        else await deposit();
+        ["a cold order", () => deposit()],
+        ["an allowance order", () => allowanceReady()],
+    ])("the deposit job expires after the grace and returns the money: %s", async (_, ready) => {
+        await ready();
         const order = await orderOf();
+        const unpaid = (await readPool(db.pool)).unpaidMicros;
         const a1 = await send("A", 30_000n);
         await ticks(2, 3_000, () => view(ORDER_A, "203.0.113.7", { needsCreate: false }));
         expect((await transferOf(a1)).outcome).toBe("open");
@@ -1559,9 +1563,8 @@ describe("expiry", () => {
         await tick();
         expect((await orderOf()).state).toBe("expired");
         expect((await depositOf()).state).toBe("draining");
-        if (hot) {
-            expect((await readPool(db.pool)).unpaidMicros).toBe(1_003_000 - order.allowanceMicros);
-        }
+        // The expiry takes the order's allowance off the pool, which a cold order has none of
+        expect((await readPool(db.pool)).unpaidMicros).toBe(unpaid - order.allowanceMicros);
         expect(await transferOf(a1)).toMatchObject({ outcome: "return", reason: "unpaid" });
         await ticks(1);
         const [ret] = (await movesOf()).filter((m) => m.kind === "return");

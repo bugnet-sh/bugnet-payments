@@ -156,8 +156,8 @@ describe("keys generate", () => {
         expect(getBase58Encoder().encode(env.BUGNET_RECIPIENT_KEY!)).toHaveLength(64);
         expect(env.BUGNET_TEST_PAYER_KEY).toBe("");
         expect(statSync(p).mode & 0o777).toBe(0o600);
-        for (const v of Object.values(env)) {
-            if (v && v !== "keep") expect(io.outText() + io.errText()).not.toContain(v);
+        for (const v of Object.values(env).filter((v) => v && v !== "keep")) {
+            expect(io.outText() + io.errText()).not.toContain(v);
         }
         expect(io.outText()).toMatch(/fee_payer=[1-9A-HJ-NP-Za-km-z]{32,44}/);
         expect(io.outText()).not.toMatch(/test_payer=/);

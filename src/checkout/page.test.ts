@@ -28,6 +28,8 @@ import {
 } from "./page.ts";
 
 const FONTS_SRC = "src/checkout/fonts";
+// Only a workspace checkout has the website next to this repository
+const BRAND_ICON = await readFile("../website/packages/brand/icon.svg", "utf8").catch(() => null);
 
 const id = "ord_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const view: CheckoutView = {
@@ -126,11 +128,11 @@ describe("checkout page", () => {
         expect(notFound).toContain(icon);
     });
 
-    it("uses the brand icon as the favicon", async () => {
-        const brand = await readFile("../website/packages/brand/icon.svg", "utf8").catch(
-            () => null,
-        );
-        if (brand !== null) expect(FAVICON_SVG).toBe(brand);
+    it.skipIf(BRAND_ICON === null)("uses the brand icon as the favicon", () => {
+        expect(FAVICON_SVG).toBe(BRAND_ICON);
+    });
+
+    it("serves a favicon that is a plain SVG with no script, handler or link", () => {
         expect(FAVICON_SVG).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
         expect(FAVICON_SVG).not.toMatch(/<script|on[a-z]+=|href=/i);
     });

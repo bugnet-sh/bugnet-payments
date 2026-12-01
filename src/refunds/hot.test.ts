@@ -380,7 +380,16 @@ describe("confirmHotRefund", () => {
     });
 
     it("writes refunded for a voided start funding only when its paid event was sent", async () => {
-        for (const paid of ["sent", "pending", "dropped"] as const) {
+        const sentEvent = [
+            expect.objectContaining({
+                payload: expect.objectContaining({ amountMicros: 1_000_000, tx: SIG }),
+            }),
+        ];
+        for (const [paid, events] of [
+            ["sent", sentEvent],
+            ["pending", []],
+            ["dropped", []],
+        ] as const) {
             await resetLedger(db.pool);
             const { order } = await hotStart("paid");
             await db.pool.query(
@@ -397,15 +406,7 @@ describe("confirmHotRefund", () => {
             );
             expect(await confirm(row.id, SIG)).toBe(true);
             const refunded = (await routerEvents(order.id)).filter((e) => e.phase === "refunded");
-            if (paid === "sent") {
-                expect(refunded).toEqual([
-                    expect.objectContaining({
-                        payload: expect.objectContaining({ amountMicros: 1_000_000, tx: SIG }),
-                    }),
-                ]);
-            } else {
-                expect(refunded).toEqual([]);
-            }
+            expect(refunded).toEqual(events);
             expect((await findOrder(db.pool, order.id))!.state).toBe("refunded");
         }
     });

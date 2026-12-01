@@ -274,16 +274,8 @@ describe("paid orders", () => {
 });
 
 describe("redeemed orders with no event", () => {
-    it.each([
-        [{ redeemed: false }, "refunding", "no_router_record"],
-        [
-            { redeemed: true, kind: "start", placementState: "ready", refundable: false },
-            "redeemed",
-            null,
-        ],
-        ["disabled", "manual", null],
-        ["error", "redeemed", null],
-    ] as const)("checks via GetOrder %o", async (a, state, reason) => {
+    // One sweep before the check is due and one when it is, with GetOrder off for "disabled"
+    async function checkVia(a: Answer | "disabled") {
         const order = await redeemed();
         const getOrder = a !== "disabled";
         answer = a === "disabled" ? { redeemed: false } : a;
@@ -296,21 +288,44 @@ describe("redeemed orders with no event", () => {
         const report = await sweep(deps(at(2 * MIN), { getOrder, log }));
         expect(report.routerChecks).toBe(1);
         const row = await stateOf(order.id);
-        expect(row.state).toBe(state);
-        expect((await findOrderRefund(db.pool, order.id))?.reason ?? null).toBe(reason);
-        if (a === "disabled") {
-            expect(row.manualReason).toBe("no_event_unverifiable");
-            expect(report.manual).toBe(1);
-            expect(log.lines.some((l) => l.level === "alarm" && l.alarm === "manual_queue")).toBe(
-                true,
-            );
-        }
-        if (typeof a === "object" && a.redeemed) {
-            expect(row.routerConfirmedAt).toEqual(at(2 * MIN));
-            await sweep(deps(at(5 * MIN)));
-            expect(calls).toHaveLength(1);
-        }
-        if (a === "error") expect(row.routerConfirmedAt).toBeNull();
+        const reason = (await findOrderRefund(db.pool, order.id))?.reason ?? null;
+        return { row, reason, report, log };
+    }
+
+    it("checks via GetOrder: no router record refunds the order", async () => {
+        const { row, reason } = await checkVia({ redeemed: false });
+        expect(row.state).toBe("refunding");
+        expect(reason).toBe("no_router_record");
+    });
+
+    it("checks via GetOrder: a ready start stays redeemed and is checked once", async () => {
+        const { row, reason } = await checkVia({
+            redeemed: true,
+            kind: "start",
+            placementState: "ready",
+            refundable: false,
+        });
+        expect(row.state).toBe("redeemed");
+        expect(reason).toBeNull();
+        expect(row.routerConfirmedAt).toEqual(at(2 * MIN));
+        await sweep(deps(at(5 * MIN)));
+        expect(calls).toHaveLength(1);
+    });
+
+    it("checks via GetOrder: with GetOrder off the order waits in the manual queue", async () => {
+        const { row, reason, report, log } = await checkVia("disabled");
+        expect(row.state).toBe("manual");
+        expect(reason).toBeNull();
+        expect(row.manualReason).toBe("no_event_unverifiable");
+        expect(report.manual).toBe(1);
+        expect(log.lines.some((l) => l.level === "alarm" && l.alarm === "manual_queue")).toBe(true);
+    });
+
+    it("checks via GetOrder: a failed call leaves the order redeemed and unconfirmed", async () => {
+        const { row, reason } = await checkVia("error");
+        expect(row.state).toBe("redeemed");
+        expect(reason).toBeNull();
+        expect(row.routerConfirmedAt).toBeNull();
     });
 
     it("alarms once per order when GetOrder stays unavailable 30 minutes past the token", async () => {

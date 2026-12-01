@@ -345,22 +345,22 @@ describe("redeem", () => {
     it("puts allowance_micros in the token only when allowance_claim is on", async () => {
         const flag = app.settings.router;
         const was = flag.allowance_claim;
+        const claimsWith = async (on: boolean) => {
+            flag.allowance_claim = on;
+            const { order, claim } = await seedPaid({
+                allowanceMicros: 500_000,
+                feeMicros: 3_000,
+                amountMicros: 503_000,
+                payInto: "allowance",
+            });
+            await seedAccount(app.pool, { id: order.id, handleSha256: null });
+            const r = await post(app, "/v1/orders", { orderId: order.id, claim });
+            expect(r.body.status).toBe("paid");
+            return tokenClaims(r.body.orderToken) as Record<string, unknown>;
+        };
         try {
-            for (const on of [true, false]) {
-                flag.allowance_claim = on;
-                const { order, claim } = await seedPaid({
-                    allowanceMicros: 500_000,
-                    feeMicros: 3_000,
-                    amountMicros: 503_000,
-                    payInto: "allowance",
-                });
-                await seedAccount(app.pool, { id: order.id, handleSha256: null });
-                const r = await post(app, "/v1/orders", { orderId: order.id, claim });
-                expect(r.body.status).toBe("paid");
-                const claims = tokenClaims(r.body.orderToken) as Record<string, unknown>;
-                if (on) expect(claims.allowance_micros).toBe(500_000);
-                else expect(claims).not.toHaveProperty("allowance_micros");
-            }
+            expect((await claimsWith(true)).allowance_micros).toBe(500_000);
+            expect(await claimsWith(false)).not.toHaveProperty("allowance_micros");
         } finally {
             flag.allowance_claim = was;
         }
@@ -370,23 +370,25 @@ describe("redeem", () => {
         const flag = app.settings.router;
         const was = flag.fee_claim;
         expect(was).toBe(false);
+        const claimsWith = async (on: boolean) => {
+            flag.fee_claim = on;
+            const { order, claim } = await seedPaid({
+                allowanceMicros: 500_000,
+                feeMicros: 3_000,
+                amountMicros: 553_000,
+                payInto: "allowance",
+            });
+            await seedAccount(app.pool, { id: order.id, handleSha256: null });
+            const r = await post(app, "/v1/orders", { orderId: order.id, claim });
+            expect(r.body.status).toBe("paid");
+            return tokenClaims(r.body.orderToken) as Record<string, unknown>;
+        };
         try {
-            for (const on of [true, false]) {
-                flag.fee_claim = on;
-                const { order, claim } = await seedPaid({
-                    allowanceMicros: 500_000,
-                    feeMicros: 3_000,
-                    amountMicros: 553_000,
-                    payInto: "allowance",
-                });
-                await seedAccount(app.pool, { id: order.id, handleSha256: null });
-                const r = await post(app, "/v1/orders", { orderId: order.id, claim });
-                expect(r.body.status).toBe("paid");
-                const claims = tokenClaims(r.body.orderToken) as Record<string, unknown>;
-                if (on)
-                    expect(claims).toMatchObject({ allowance_micros: 500_000, fee_micros: 3_000 });
-                else expect(claims).not.toHaveProperty("fee_micros");
-            }
+            expect(await claimsWith(true)).toMatchObject({
+                allowance_micros: 500_000,
+                fee_micros: 3_000,
+            });
+            expect(await claimsWith(false)).not.toHaveProperty("fee_micros");
         } finally {
             flag.fee_claim = was;
         }

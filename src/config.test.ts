@@ -53,6 +53,16 @@ const RPC_DEFAULTS = {
     snapshot_every: 15000,
 };
 
+// What fn throws, so a test asserts on it outside a catch
+function thrownBy(fn: () => unknown): unknown {
+    try {
+        fn();
+    } catch (e) {
+        return e;
+    }
+    throw new Error("expected a throw");
+}
+
 function rpcToml(lines: string): string {
     return `[solana]\nrecipient = "${ADDR}"\n[solana.rpc]\n${lines}`;
 }
@@ -337,13 +347,9 @@ describe("readSecrets", () => {
         const env = validEnv({
             BUGNET_SOLANA_RPC_URLS: "https://a.example/?api-key=SECRETKEY1,http://b.example",
         });
-        let message = "";
-        try {
-            readSecrets(env, settings());
-        } catch (e) {
-            expect(e).toBeInstanceOf(ConfigError);
-            message = (e as Error).message;
-        }
+        const e = thrownBy(() => readSecrets(env, settings()));
+        expect(e).toBeInstanceOf(ConfigError);
+        const message = (e as Error).message;
         expect(message).toContain("BUGNET_SOLANA_RPC_URLS rpc2 must be an https URL");
         expect(message).not.toContain("SECRETKEY1");
         expect(message).not.toContain("b.example");
@@ -373,11 +379,7 @@ describe("readSecrets", () => {
         expect(() => readSecrets(env, settings())).toThrow(
             /BUGNET_FEE_PAYER_KEY[\s\S]*BUGNET_ORDER_PRIVATE_KEY/,
         );
-        try {
-            readSecrets(env, settings());
-        } catch (e) {
-            expect(String(e)).not.toContain("AAAA");
-        }
+        expect(String(thrownBy(() => readSecrets(env, settings())))).not.toContain("AAAA");
     });
 
     it.each(["BUGNET_PAYMENTS_TOKEN", "BUGNET_PAYMENTS_ROUTER_TOKEN", "BUGNET_SOLANA_RPC_URL"])(
@@ -388,11 +390,7 @@ describe("readSecrets", () => {
             expect(() => readSecrets(env, settings())).toThrow(
                 `${name} must not contain whitespace`,
             );
-            try {
-                readSecrets(env, settings());
-            } catch (e) {
-                expect(String(e)).not.toContain("s3cr3t");
-            }
+            expect(String(thrownBy(() => readSecrets(env, settings())))).not.toContain("s3cr3t");
         },
     );
 
@@ -960,13 +958,9 @@ describe("readSecrets for deposits", () => {
         const order = ORDER_SEED.toString("base64");
         const seed = DEPOSIT_SEED.toString("base64");
         const refused = (over: Record<string, string>, message: string) => {
-            let text = "";
-            try {
-                readSecrets(validEnv(over), settings());
-            } catch (e) {
-                expect(e).toBeInstanceOf(ConfigError);
-                text = (e as Error).message;
-            }
+            const e = thrownBy(() => readSecrets(validEnv(over), settings()));
+            expect(e).toBeInstanceOf(ConfigError);
+            const text = (e as Error).message;
             expect(text).toBe(message);
             for (const value of [claim, order, seed]) expect(text).not.toContain(value);
         };

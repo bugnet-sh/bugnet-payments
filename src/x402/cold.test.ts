@@ -632,6 +632,27 @@ describe("advanceColdTransfers", () => {
 
 describe("runColdTransfer, races", () => {
     it("a refund and the transfer never both use one share", async () => {
+        // An allowance refund with any rest transferred, or the whole share transferred
+        const allowed = [
+            {
+                fromWallet: "allowance",
+                hotRouterRefundMicros: 8_000,
+                sent: true,
+                amountMicros: 5_000,
+            },
+            {
+                fromWallet: "allowance",
+                hotRouterRefundMicros: 8_000,
+                sent: false,
+                amountMicros: 0,
+            },
+            {
+                fromWallet: "refund",
+                hotRouterRefundMicros: 0,
+                sent: true,
+                amountMicros: 13_000,
+            },
+        ];
         for (let i = 0; i < 20; i++) {
             await reset();
             await verified(T0);
@@ -643,13 +664,12 @@ describe("runColdTransfer, races", () => {
             expect(partial).toBe("created");
             const row = (await findRefund(db.pool, o.id, "partial"))!;
             const order = (await findOrder(db.pool, o.id))!;
-            if (row.fromWallet === "allowance") {
-                expect(order.hotRouterRefundMicros).toBe(8_000);
-                expect(cold.amountMicros).toBe(cold.sent ? 5_000 : 0);
-            } else {
-                expect(cold).toMatchObject({ sent: true, amountMicros: 13_000 });
-                expect(order.hotRouterRefundMicros).toBe(0);
-            }
+            expect(allowed).toContainEqual({
+                fromWallet: row.fromWallet,
+                hotRouterRefundMicros: order.hotRouterRefundMicros,
+                sent: cold.sent,
+                amountMicros: cold.amountMicros,
+            });
         }
     });
 

@@ -24,6 +24,7 @@ import {
     recordRead,
     scanDeposit,
     type ScanDeps,
+    type ScanStep,
     scanStep,
     TxCache,
     unexplainedIn,
@@ -597,14 +598,12 @@ describe("scanDeposit", () => {
         await chain.noOp({ touching: TOKEN_A, signer: payer });
         trail.push(await readNow());
         const steps: { calls: number; done: boolean }[] = [];
-        for (;;) {
-            const s = await scanStep(deps(), dep, trail);
-            steps.push({ calls: s.calls, done: s.done });
-            if (s.done) {
-                expect(s.result.invariant).toBe("held");
-                break;
-            }
-        }
+        let step: ScanStep;
+        do {
+            step = await scanStep(deps(), dep, trail);
+            steps.push({ calls: step.calls, done: step.done });
+        } while (!step.done);
+        expect(step.result.invariant).toBe("held");
         expect(steps).toEqual([
             { calls: 1, done: false },
             { calls: 1, done: false },
