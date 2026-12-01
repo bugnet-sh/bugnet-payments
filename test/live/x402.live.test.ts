@@ -8,7 +8,6 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { address, type Address, type KeyPairSigner, signature } from "@solana/kit";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -42,6 +41,8 @@ import { startTestSeller, type TestSeller } from "./test-seller.ts";
 
 const RPC_TIMEOUT_MS = 10_000;
 const SETTLE_WAIT_MS = 180_000;
+// About 20 s of slots, late for a settle yet inside the signed payments' blockhash window
+const LATE_SLOTS = 50n;
 // A test's own timeout must outlast its waits, so that until() reports first and the ledger
 // checks that follow still run; the paid run is never retried
 const CLOSE_WAIT_MS = 240_000;
@@ -140,6 +141,14 @@ async function paymentByRef(p: pg.Pool, r: string): Promise<X402PaymentRow> {
         r,
     ]);
     if (res.rows.length !== 1) throw new Error(`no payment row for ref ${r}`);
+    return toX402Payment(res.rows[0] as Record<string, unknown>);
+}
+
+async function paymentById(p: pg.Pool, id: string): Promise<X402PaymentRow> {
+    const res = await p.query(`select ${X402_PAYMENT_COLUMNS} from x402_payments where id = $1`, [
+        id,
+    ]);
+    if (res.rows.length !== 1) throw new Error(`no payment row for id ${id}`);
     return toX402Payment(res.rows[0] as Record<string, unknown>);
 }
 
@@ -334,14 +343,14 @@ describe("x402 on mainnet", () => {
     it(
         "32 parallel calls at $0.01 against $0.05 never pay more than 5 (S5, T3 and T3b)",
         async () => {
-            for (const sameBody of [false, true]) {
+            const signAll = async (body: (i: number) => string) => {
                 const account = await live!.startOrderWithX402(svc!, seller10k, 10_000);
                 others.push(account);
                 const answers = await Promise.all(
                     Array.from({ length: 32 }, (_, i) =>
                         live!.sign(svc!, account, {
                             ref: ref(),
-                            body: sameBody ? "{}" : `{"i":${i}}`,
+                            body: body(i),
                             paymentRequired: seller10k.paymentRequired(),
                         }),
                     ),
@@ -353,25 +362,36 @@ describe("x402 on mainnet", () => {
                 );
                 const fresh = signed.filter((s) => !s.resend);
                 const ids = new Set(fresh.map((s) => s.paymentId));
-                // Identical bodies: a request that arrives after a row is signed gets that row's resend
-                // (7.6 step 8), so the split between fresh rows and resends depends on timing here;
-                // money never depends on it
                 expect(ids.size).toBe(fresh.length);
-                if (sameBody) expect(ids.size).toBeLessThanOrEqual(5);
-                else expect(spent).toHaveLength(27);
-                if (!sameBody) expect(fresh).toHaveLength(5);
                 expect(signed.filter((s) => s.resend).every((s) => ids.has(s.paymentId))).toBe(
                     true,
                 );
                 expect(signed.length + spent.length).toBe(32);
-                await Promise.all(fresh.map((s) => seller10k.settle(s.paymentSignature)));
+                return { account, spent, fresh, ids };
+            };
+            const settleAll = async (run: Awaited<ReturnType<typeof signAll>>) => {
+                await Promise.all(run.fresh.map((s) => seller10k.settle(s.paymentSignature)));
                 await until(
-                    async () => (await confirmedCount(pool(), account)) === ids.size,
+                    async () => (await confirmedCount(pool(), run.account)) === run.ids.size,
                     SETTLE_WAIT_MS,
                 );
-                expect((await accountOf(pool(), account)).spentMicros).toBe(10_000 * ids.size);
-                expect((await ledgerCheck(pool(), rpc, account, RPC_TIMEOUT_MS)).ok).toBe(true);
-            }
+                expect((await accountOf(pool(), run.account)).spentMicros).toBe(
+                    10_000 * run.ids.size,
+                );
+                expect((await ledgerCheck(pool(), rpc, run.account, RPC_TIMEOUT_MS)).ok).toBe(true);
+            };
+
+            const distinct = await signAll((i) => `{"i":${i}}`);
+            expect(distinct.spent).toHaveLength(27);
+            expect(distinct.fresh).toHaveLength(5);
+            await settleAll(distinct);
+
+            // Identical bodies: a request that arrives after a row is signed gets that row's resend
+            // (7.6 step 8), so the split between fresh rows and resends depends on timing here;
+            // money never depends on it
+            const same = await signAll(() => "{}");
+            expect(same.ids.size).toBeLessThanOrEqual(5);
+            await settleAll(same);
         },
         S5_TIMEOUT_MS,
     );
@@ -437,8 +457,17 @@ describe("x402 on mainnet", () => {
             const first = await Promise.all(
                 Array.from({ length: 5 }, (_, i) => sign(`{"late":${i}}`)),
             );
-            // No room comes back while the 5 are signed
-            await sleep(20_000);
+            // No room comes back while the 5 are signed, up to LATE_SLOTS after the last signing
+            const signedAt = await Promise.all(
+                first.map(
+                    async (a) => (await paymentById(pool(), signedOf(a).paymentId)).signingSlot!,
+                ),
+            );
+            const late = signedAt.reduce((a, b) => (a > b ? a : b)) + LATE_SLOTS;
+            await until(
+                paced(async () => (await rpc.getSlot({ commitment: "confirmed" }).send()) >= late),
+                SETTLE_WAIT_MS,
+            );
             const sixth = await sign('{"late":6}');
             expect(sixth.result.case === "refused" && sixth.result.value.reason).toBe(
                 "allowance_spent",

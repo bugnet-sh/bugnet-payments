@@ -8,7 +8,6 @@
  */
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import {
     type Address,
     address,
@@ -399,6 +398,7 @@ describe("mainnet", () => {
         const { refund } = landed();
         expect(refund.state).toBe("confirmed");
         expect(refund.wireTx).not.toBeNull();
+        expect(refund.lastValidBlockHeight).not.toBeNull();
         const before = await balances();
         let answer: Record<string, string>;
         try {
@@ -417,8 +417,14 @@ describe("mainnet", () => {
             refundSignature: refund.txSignature,
             ...answer,
         });
-        // A duplicate that landed would show within a few slots
-        await sleep(15_000);
+        // A duplicate can land only while its blockhash is valid, so the check waits that out
+        await until(
+            paced(async () => {
+                const height = await rpc.getBlockHeight({ commitment: "confirmed" }).send();
+                return height > refund.lastValidBlockHeight!;
+            }),
+            240_000,
+        );
         expect(await balances()).toEqual(before);
     });
 
