@@ -1,5 +1,6 @@
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
+import testHonesty from "./eslint/test-honesty.js";
 
 export default tseslint.config(
     {
@@ -26,4 +27,5 @@ export default tseslint.config(
             ],
         },
     },
+    ...testHonesty.configs.recommended,
 );
