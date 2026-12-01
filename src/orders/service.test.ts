@@ -923,6 +923,28 @@ describe("order minutes", () => {
         });
     });
 
+    it("refuses a payment for a stored window once the switch is off, and sends nothing", async () => {
+        const created = (
+            await withMinutes(true, () =>
+                post(app, "/v1/orders", create({ minutes: 60, description: WINDOW })),
+            )
+        ).body;
+        expect(created.status).toBe("payment_required");
+        const p = await signedPayment(withHints(created.paymentRequired.accepts[0]), app.payer);
+        const sentBefore = app.rpc.calls.sendTransaction ?? 0;
+        const refusal = {
+            status: "refused",
+            orderId: created.orderId,
+            reason: "minutes_not_enabled",
+        };
+        expect((await post(app, "/v1/orders", { payment: p })).body).toEqual(refusal);
+        expect(
+            (await post(app, "/v1/orders", { orderId: created.orderId, payment: p })).body,
+        ).toEqual(refusal);
+        expect(await stateOf(created.orderId)).toBe("unpaid");
+        expect(app.rpc.calls.sendTransaction ?? 0).toBe(sentBefore);
+    });
+
     it.each([10, 60, 1440])("stores %i minutes on a start while the switch is on", async (m) => {
         const r = await withMinutes(true, () =>
             post(app, "/v1/orders", create({ minutes: m, description: WINDOW })),
