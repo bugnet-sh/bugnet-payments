@@ -43,6 +43,7 @@ export function paced(
     let stopped = false;
     const schedule = () => {
         // nextMs is the caller's to keep from rejecting; a throw is logged and retried after a second
+        // eslint-disable-next-line test-honesty/no-empty-catch -- only a throwing logger gets here
         void Promise.resolve()
             .then(nextMs)
             .then(

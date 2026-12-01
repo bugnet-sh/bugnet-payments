@@ -1362,6 +1362,7 @@ class Router {
             }
             used.push(ep);
             // A detached copy must never become an unhandled rejection
+            // eslint-disable-next-line test-honesty/no-empty-catch -- copy logs its own failures
             this.copy(ep, req, copy).catch(() => undefined);
         }
     }
