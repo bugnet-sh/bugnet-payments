@@ -580,15 +580,19 @@ async function paymentRequired(
     o: OrderRow,
     claim?: string,
 ): Promise<PaymentRequiredResult> {
-    const out: PaymentRequiredResult = {
-        status: "payment_required",
+    const base = {
+        status: "payment_required" as const,
         orderId: o.id,
         kind: o.kind,
         allowanceMicros: o.allowanceMicros,
         payUrl: payUrlFor(d.challenge.publicUrl, o.id),
         paymentRequired: await challengeFor(o, d.challenge, d.hints, d.log),
     };
-    if (o.minutes !== null) out.minutes = o.minutes;
+    const out: PaymentRequiredResult = {
+        ...base,
+        ...(o.minutes === null ? {} : { minutes: o.minutes }),
+        expiresAt: o.expiresAt.toISOString(),
+    };
     return claim === undefined ? out : { ...out, claim };
 }
 

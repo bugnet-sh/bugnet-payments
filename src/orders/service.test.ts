@@ -954,6 +954,12 @@ describe("order minutes", () => {
                 create({ minutes: 60, description: WINDOW, idempotencyKey: key }),
             );
             expect(created.body).toMatchObject({ status: "payment_required", minutes: 60 });
+            expect(Object.keys(created.body).slice(5)).toEqual([
+                "paymentRequired",
+                "minutes",
+                "expiresAt",
+                "claim",
+            ]);
             const replay = await post(
                 app,
                 "/v1/orders",
@@ -971,7 +977,7 @@ describe("order minutes", () => {
         });
     });
 
-    it("answers an order without minutes with exactly today's fields", async () => {
+    it("answers an order without minutes with no minutes field", async () => {
         for (const on of [false, true]) {
             const created = await withMinutes(on, () => post(app, "/v1/orders", create()));
             expect(Object.keys(created.body)).toEqual([
@@ -981,6 +987,7 @@ describe("order minutes", () => {
                 "allowanceMicros",
                 "payUrl",
                 "paymentRequired",
+                "expiresAt",
                 "claim",
             ]);
             const { order, claim } = await seedPaid();
@@ -1117,6 +1124,84 @@ describe("order minutes", () => {
             "amount_micros",
             "expires_at",
         ]);
+    });
+});
+
+describe("payment_required expiresAt", () => {
+    const deadline = () => new Date(START.getTime() + 15 * 60_000).toISOString();
+
+    it("names the order's unpaid deadline on a create", async () => {
+        const r = await post(app, "/v1/orders", create());
+        expect(r.body.status).toBe("payment_required");
+        expect(r.body.expiresAt).toBe(deadline());
+        expect((await findOrder(app.pool, r.body.orderId))!.expiresAt.toISOString()).toBe(
+            deadline(),
+        );
+        const status = await (await get(app, `/o/${r.body.orderId}/status`)).json();
+        expect(status.expiresAt).toBe(r.body.expiresAt);
+    });
+
+    it("keeps the first deadline on a replay, a lookup and a redeem of the unpaid order", async () => {
+        const key = KEY + "expires-replay";
+        const first = await post(app, "/v1/orders", create({ idempotencyKey: key }));
+        app.now.set(after(4 * 60_000));
+        const replay = await post(app, "/v1/orders", create({ idempotencyKey: key }));
+        const byClaim = await post(app, "/v1/orders", {
+            orderId: first.body.orderId,
+            claim: first.body.claim,
+        });
+        const byId = await post(app, "/v1/orders", { ...create(), orderId: first.body.orderId });
+        const fresh = await post(app, "/v1/orders", create({ idempotencyKey: key + "-new" }));
+        for (const r of [replay, byClaim, byId]) {
+            expect(r.body).toMatchObject({
+                status: "payment_required",
+                orderId: first.body.orderId,
+                expiresAt: deadline(),
+            });
+        }
+        expect(fresh.body.expiresAt).toBe(after(15 * 60_000).toISOString());
+        expect(fresh.body.expiresAt).not.toBe(deadline());
+    });
+
+    it("names an allowance order's own shorter deadline", async () => {
+        const handle = newHandle();
+        await seedAccount(app.pool, { handleSha256: handle });
+        const { order, claim } = await seedAllowanceOrder(app.pool, {
+            handleSha256: handle,
+            state: "unpaid",
+            createdAt: app.now.get(),
+            expiresAt: after(300_000),
+        });
+        const r = await post(app, "/v1/orders", { orderId: order.id, claim });
+        expect(r.body).toMatchObject({
+            status: "payment_required",
+            kind: "allowance",
+            expiresAt: after(300_000).toISOString(),
+        });
+    });
+
+    it("never adds it to a paid, settling or refused answer", async () => {
+        const { order, claim } = await seedPaid();
+        const paid = await post(app, "/v1/orders", { orderId: order.id, claim });
+        expect(paid.body.status).toBe("paid");
+        expect(paid.body).not.toHaveProperty("expiresAt");
+        const settling = await seed({ state: "settling" });
+        const s = await post(app, "/v1/orders", {
+            orderId: settling.order.id,
+            claim: settling.claim,
+        });
+        expect(s.body).toEqual({
+            status: "refused",
+            orderId: settling.order.id,
+            reason: "settling",
+        });
+        const late = await seed({ expiresAt: after(-1) });
+        const r = await post(app, "/v1/orders", { orderId: late.order.id, claim: late.claim });
+        expect(r.body).toEqual({
+            status: "refused",
+            orderId: late.order.id,
+            reason: "order_expired",
+        });
     });
 });
 

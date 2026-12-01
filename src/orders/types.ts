@@ -172,6 +172,8 @@ export type OrderResult =
           paymentRequired: PaymentRequired;
           // Only when the order holds a window, so a caller can tell a release that dropped it
           minutes?: number;
+          // ISO 8601 UTC, the instant the order stops being payable, fixed when it was created
+          expiresAt: string;
       }
     | {
           status: "paid";
