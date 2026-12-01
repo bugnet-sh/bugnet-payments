@@ -38,6 +38,7 @@ export function orderRow(over: Partial<OrderRow> = {}): OrderRow {
         x402Refusal: null,
         coldTransferId: null,
         hotRouterRefundMicros: 0,
+        minutes: null,
         ...over,
     };
 }
@@ -54,9 +55,9 @@ export async function seedOrder(
             claim_sha256, claim_box, idempotency_key, state, created_at, expires_at, paid_at, payer,
             redeemed_at, token_expires_at, event_seen_at, router_confirmed_at, abandon_reason,
             abandon_at, manual_reason, pay_into, allowance_micros, fee_micros, x402_setup,
-            x402_refusal, cold_transfer_id, hot_router_refund_micros)
+            x402_refusal, cold_transfer_id, hot_router_refund_micros, minutes)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-            $19, $20, $21, $22, $23, $24, $25::jsonb, $26, $27, $28)`,
+            $19, $20, $21, $22, $23, $24, $25::jsonb, $26, $27, $28, $29)`,
         [
             o.id,
             o.kind,
@@ -86,6 +87,7 @@ export async function seedOrder(
             o.x402Refusal,
             o.coldTransferId,
             o.hotRouterRefundMicros,
+            o.minutes,
         ],
     );
     return { order: (await findOrder(pool, o.id))!, claim };

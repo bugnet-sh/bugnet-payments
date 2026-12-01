@@ -55,6 +55,8 @@ export interface OrderRow {
     x402Refusal: X402Refusal | null;
     coldTransferId: number | null;
     hotRouterRefundMicros: number;
+    // Paid minutes of a start window, null for the package's own minutes
+    minutes: number | null;
 }
 
 export type NewOrder = Pick<
@@ -73,7 +75,8 @@ export type NewOrder = Pick<
     | "allowanceMicros"
     | "feeMicros"
     | "x402Setup"
->;
+> &
+    Partial<Pick<OrderRow, "minutes">>;
 
 export interface PaymentRow {
     orderId: string;
