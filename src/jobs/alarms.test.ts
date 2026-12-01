@@ -5,6 +5,7 @@ import { parseSettings, type Settings } from "../config.ts";
 import { DepositKeys } from "../deposits/keys.ts";
 import { ensureDeposit } from "../deposits/store.ts";
 import { memoryLog } from "../log.ts";
+import { watchDeadlines } from "../testing/deadlines.ts";
 import { createFakeRpc, type FakeRpcScript, neverAnswers } from "../testing/fake-rpc.ts";
 import { testDb, type TestDb } from "../testing/db.ts";
 import { seedOrder, seedPayment } from "../testing/orders.ts";
@@ -86,7 +87,7 @@ function run(
         await result;
         return log.lines.filter((l) => l.alarm).map((l) => l.alarm);
     };
-    return { result, names, log };
+    return { result, names, log, rpc };
 }
 
 const prevAt = (lamports: bigint): AlarmSnapshot => ({
@@ -142,13 +143,13 @@ describe("checkAlarms", () => {
     });
 
     it("gives up on a stalled getBalance within solana.rpc_timeout and raises nothing", async () => {
-        const started = performance.now();
-        const { result, log } = run({
+        const deadlines = watchDeadlines();
+        const { result, log, rpc } = run({
             script: { getBalance: neverAnswers },
             rpcTimeoutMs: STALL_MS,
         });
         await expect(result).rejects.toMatchObject({ name: "TimeoutError" });
-        expect(performance.now() - started).toBeLessThan(STALL_MS + 900);
+        expect(rpc.signals.getBalance!.map(deadlines.of)).toEqual([STALL_MS]);
         expect(log.lines).toEqual([]);
     });
 
@@ -162,13 +163,13 @@ describe("checkAlarms", () => {
                 [order.id, at(-MIN)],
             );
         }
-        const started = performance.now();
-        const { result, names, log } = run({
+        const deadlines = watchDeadlines();
+        const { result, names, log, rpc } = run({
             script: { getTokenAccountBalance: neverAnswers },
             rpcTimeoutMs: STALL_MS,
         });
         await expect(result).resolves.toMatchObject({ at: t0 });
-        expect(performance.now() - started).toBeLessThan(STALL_MS + 900);
+        expect(rpc.signals.getTokenAccountBalance!.map(deadlines.of)).toEqual([STALL_MS]);
         expect(await names()).toEqual(["refunds_per_hour_high"]);
         expect(log.lines.some((l) => l.level === "warn")).toBe(true);
     });

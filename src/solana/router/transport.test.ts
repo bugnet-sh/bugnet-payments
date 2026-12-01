@@ -1,5 +1,6 @@
 import type { RpcTransport } from "@solana/kit";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { watchDeadlines } from "../../testing/deadlines.ts";
 import { epochAt } from "../../testing/fake-rpc.ts";
 import type { Status } from "./absence.ts";
 import { RpcRouterError } from "./errors.ts";
@@ -696,11 +697,12 @@ describe("deadlines", () => {
     });
 
     it("an attempt timeout moves to the next endpoint", async () => {
-        const t = setup(2);
+        const t = setup(2, { attempt_timeout: 200 });
         t.a.answer(() => stall());
-        const started = performance.now();
+        const deadlines = watchDeadlines();
         expect(resultOf(await call(t.router, "getSlot"))).toBe(1_000n);
-        expect(performance.now() - started).toBeLessThan(1_000);
+        expect(deadlines.all()).toEqual([200, 200]);
+        expect(t.a.calls).toHaveLength(1);
         expect(snap(t.router, "rpc1").errorRate).toBe(1);
         expect(snap(t.router, "rpc1").state).toBe("ok");
     });
@@ -746,12 +748,18 @@ describe("deadlines", () => {
         t.clock.ms = 9_000;
         for (const ep of [t.a, t.b]) ep.answer(() => httpFail(429));
         await rejection(call(t.router, "getSlot"));
-        const controller = new AbortController();
-        const reason = new Error("caller gave up");
-        setTimeout(() => controller.abort(reason), 20);
-        const started = performance.now();
-        expect(await rejection(call(t.router, "getSlot", [], controller.signal))).toBe(reason);
-        expect(performance.now() - started).toBeLessThan(900);
+        // The wait sleeps on a fake clock that only reaches the caller's abort
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+            const controller = new AbortController();
+            const reason = new Error("caller gave up");
+            setTimeout(() => controller.abort(reason), 20);
+            const answer = rejection(call(t.router, "getSlot", [], controller.signal));
+            await vi.advanceTimersByTimeAsync(20);
+            expect(await answer).toBe(reason);
+        } finally {
+            vi.useRealTimers();
+        }
         expect(t.a.calls).toHaveLength(5);
     });
 });

@@ -23,6 +23,7 @@ import { usdcAta } from "../solana/accounts.ts";
 import { BlockhashCache } from "../solana/blockhash.ts";
 import { LIGHTHOUSE_PROGRAM, SOLANA_MAINNET, TOKEN_PROGRAM } from "../solana/constants.ts";
 import { testDb, type TestDb } from "../testing/db.ts";
+import { watchDeadlines } from "../testing/deadlines.ts";
 import {
     createFakeRpc,
     epochAt,
@@ -952,14 +953,15 @@ describe("payOrder", () => {
             quietConsole();
             const stalled = createFakeRpc({ [method]: neverAnswers });
             const unhinted = new BlockhashCache(stalled, 8_000);
-            const started = performance.now();
+            const rpcTimeoutMs = 300;
+            const deadlines = watchDeadlines();
             const out = await payOrder(
-                { ...d, settler: settlerOn(stalled, unhinted, 300) },
+                { ...d, settler: settlerOn(stalled, unhinted, rpcTimeoutMs) },
                 order.id,
                 p,
                 sig(),
             );
-            expect(performance.now() - started).toBeLessThan(2_000);
+            expect(stalled.signals[method]!.map(deadlines.of)).toEqual([rpcTimeoutMs]);
             expect(out).toEqual({
                 kind: "refused",
                 orderId: order.id,

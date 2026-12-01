@@ -7,6 +7,7 @@ import { memoryLog } from "../log.ts";
 import { MEMO_PROGRAM } from "../solana/constants.ts";
 import { usdcAta } from "../solana/accounts.ts";
 import { testDb, type TestDb } from "../testing/db.ts";
+import { watchDeadlines } from "../testing/deadlines.ts";
 import { createFakeRpc, type FakeRpc, neverAnswers } from "../testing/fake-rpc.ts";
 import { seedOrder, seedPayment } from "../testing/orders.ts";
 import type { OrderRow } from "../orders/types.ts";
@@ -411,13 +412,14 @@ describe("auditInflows", () => {
         ],
     ] as const)(
         "gives up on a stalled %s within solana.rpc_timeout and saves nothing",
-        async (_, script) => {
+        async (method, script) => {
             const payments = await db.pool.query("select * from payments order by order_id");
-            const started = performance.now();
+            const deadlines = watchDeadlines();
+            const rpc = createFakeRpc(script);
             await expect(
-                auditInflows({ ...deps(createFakeRpc(script)), rpcTimeoutMs: STALL_MS }),
+                auditInflows({ ...deps(rpc), rpcTimeoutMs: STALL_MS }),
             ).rejects.toMatchObject({ name: "TimeoutError" });
-            expect(performance.now() - started).toBeLessThan(STALL_MS + 900);
+            expect(rpc.signals[method]!.map(deadlines.of)).toEqual([STALL_MS]);
             expect((await db.pool.query("select * from audit_checkpoints")).rows).toEqual([]);
             expect((await db.pool.query("select * from payments order by order_id")).rows).toEqual(
                 payments.rows,

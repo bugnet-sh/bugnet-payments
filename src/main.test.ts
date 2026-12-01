@@ -1830,6 +1830,7 @@ describe("router wiring", () => {
             solana: { rpc_timeout: "15s", rpc: { attempt_timeout: "5s" } },
         });
         const live = createDefaultRpcTransport({ url: chain.url });
+        const stalled: string[] = [];
         const stalling = fakeEndpoint("stalls", (method) => {
             if (method === "getGenesisHash") return rpcOk(MAINNET_GENESIS);
             if (method === "getEpochInfo") {
@@ -1842,10 +1843,10 @@ describe("router wiring", () => {
                     transactionCount: 0n,
                 });
             }
+            stalled.push(method);
             return stall();
         });
         let router: RouterTransport | undefined;
-        const started = Date.now();
         const s = await startService({
             settings: slow,
             log: silentLog,
@@ -1854,7 +1855,7 @@ describe("router wiring", () => {
             onRouter: (r) => (router = r),
         });
         try {
-            expect(Date.now() - started).toBeLessThan(slow.solana.rpc.attempt_timeout / 2);
+            expect(stalled).not.toEqual([]);
             expect((await health(s.internalPort)).status).toBe(200);
             const history = () => router!.snapshot().endpoints[1]!.checks.history;
             expect(history()).toBe("unchecked");

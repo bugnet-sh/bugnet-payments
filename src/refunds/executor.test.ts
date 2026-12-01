@@ -24,6 +24,7 @@ import type { OrderRow } from "../orders/types.ts";
 import { usdcAta } from "../solana/accounts.ts";
 import { MEMO_PROGRAM, TOKEN_PROGRAM, USDC_MINT } from "../solana/constants.ts";
 import { testDb, type TestDb } from "../testing/db.ts";
+import { watchDeadlines } from "../testing/deadlines.ts";
 import {
     createFakeRpc,
     type FakeRpc,
@@ -1023,10 +1024,10 @@ describe("runRefunds against a stalled RPC", () => {
             err: expect.objectContaining({ name: "TimeoutError" }),
         });
 
-    async function stalledTick(rpc: FakeRpc, at: Date = T0) {
-        const started = performance.now();
+    async function stalledTick(rpc: FakeRpc, stalled: string, at: Date = T0) {
+        const deadlines = watchDeadlines();
         const tick = await runRefunds({ ...deps(rpc, at), rpcTimeoutMs: STALL_MS }, "refund");
-        expect(performance.now() - started).toBeLessThan(STALL_MS + 900);
+        expect(rpc.signals[stalled]!.map(deadlines.of)).toEqual([STALL_MS]);
         return tick;
     }
 
@@ -1037,7 +1038,11 @@ describe("runRefunds against a stalled RPC", () => {
             const before = await findOrderRefund(db.pool, order.id);
             const rpc = okRpc({ [method]: neverAnswers });
 
-            expect(await stalledTick(rpc)).toMatchObject({ sent: 0, manual: 0, paused: null });
+            expect(await stalledTick(rpc, method)).toMatchObject({
+                sent: 0,
+                manual: 0,
+                paused: null,
+            });
             expect(await findOrderRefund(db.pool, order.id)).toEqual(before);
             expect((await findOrder(db.pool, order.id))!.state).toBe("refunding");
             expect(rpc.calls.sendTransaction).toBe(0);
@@ -1061,7 +1066,7 @@ describe("runRefunds against a stalled RPC", () => {
             log = memoryLog();
             const rpc = okRpc({ ...script, [method]: neverAnswers });
 
-            expect(await stalledTick(rpc, later(30_000))).toMatchObject({
+            expect(await stalledTick(rpc, method, later(30_000))).toMatchObject({
                 resent: 0,
                 resigned: 0,
                 confirmed: 0,
@@ -1078,7 +1083,7 @@ describe("runRefunds against a stalled RPC", () => {
         const order = await pendingRefund();
         const rpc = okRpc({ sendTransaction: neverAnswers });
 
-        expect((await stalledTick(rpc)).sent).toBe(0);
+        expect((await stalledTick(rpc, "sendTransaction")).sent).toBe(0);
         expect(await findOrderRefund(db.pool, order.id)).toMatchObject({
             state: "signed",
             attempts: 1,

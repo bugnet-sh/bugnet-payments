@@ -41,7 +41,12 @@ export interface FakeRpcScript {
     simulateTransaction: Handler;
 }
 
-export type FakeRpc = SolanaRpc & { calls: Record<string, number>; sent: string[] };
+// signals holds the abort signal each call was sent with, in call order
+export type FakeRpc = SolanaRpc & {
+    calls: Record<string, number>;
+    signals: Record<string, (AbortSignal | undefined)[]>;
+    sent: string[];
+};
 
 // Only the caller's abort signal ends a call answered by this
 export const neverAnswers = (): Promise<never> => new Promise(() => {});
@@ -62,6 +67,7 @@ async function withContext(answer: unknown): Promise<unknown> {
 
 export function createFakeRpc(script: Partial<FakeRpcScript> = {}): FakeRpc {
     const calls: Record<string, number> = {};
+    const signals: FakeRpc["signals"] = {};
     const sent: string[] = [];
     const defaults: FakeRpcScript = {
         getLatestBlockhash: () => ({
@@ -90,12 +96,14 @@ export function createFakeRpc(script: Partial<FakeRpcScript> = {}): FakeRpc {
         simulateTransaction: () => ({ value: { err: null, logs: [], unitsConsumed: 13_000n } }),
     };
     const handlers: FakeRpcScript = { ...defaults, ...script };
-    const rpc: Record<string, unknown> = { calls, sent };
+    const rpc: Record<string, unknown> = { calls, signals, sent };
     for (const name of Object.keys(handlers) as (keyof FakeRpcScript)[]) {
         calls[name] = 0;
+        signals[name] = [];
         rpc[name] = (...args: unknown[]) => ({
             send: async (options?: { abortSignal?: AbortSignal }) => {
                 calls[name]!++;
+                signals[name]!.push(options?.abortSignal);
                 const answer = (handlers[name] as (...a: unknown[]) => unknown)(...args);
                 const result = CONTEXT_READS.has(name) ? withContext(answer) : answer;
                 const signal = options?.abortSignal;

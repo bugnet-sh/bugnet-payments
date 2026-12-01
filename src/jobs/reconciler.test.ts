@@ -16,6 +16,7 @@ import { findOrderRefund } from "../refunds/request.ts";
 import { createRouterClient } from "../router/client.ts";
 import { until } from "../testing/app.ts";
 import { testDb, type TestDb } from "../testing/db.ts";
+import { watchDeadlines } from "../testing/deadlines.ts";
 import { createFakeRpc, epochAt, type FakeRpc, neverAnswers } from "../testing/fake-rpc.ts";
 import { seedAllowanceOrder, seedOrder, seedPayment } from "../testing/orders.ts";
 import { createAllowanceFunding } from "../x402/funding.ts";
@@ -327,12 +328,12 @@ describe("reconcileSettling", () => {
             const rpc = createFakeRpc({ [method]: neverAnswers });
             const log = memoryLog();
 
-            const started = performance.now();
+            const deadlines = watchDeadlines();
             const report = await reconcileSettling({
                 ...deps(rpc, t0, log),
                 rpcTimeoutMs: STALL_MS,
             });
-            expect(performance.now() - started).toBeLessThan(STALL_MS + 900);
+            expect(rpc.signals[method]!.map(deadlines.of)).toEqual([STALL_MS]);
             expect(report).toEqual({ paid: 0, reverted: 0, waiting: 1, changed: 0 });
             expect(await orderOf(order.id)).toEqual(order);
             expect(await findPaymentByOrder(db.pool, order.id)).toEqual(payment);
