@@ -4,7 +4,7 @@ import { parseSettings } from "../config.ts";
 import { withTx } from "../db/pool.ts";
 import { memoryLog } from "../log.ts";
 import type { AppendResult, RouterClient, X402ResolvedInput } from "../router/client.ts";
-import { testDb, type TestDb } from "../testing/db.ts";
+import { lockWaits, testDb, type TestDb } from "../testing/db.ts";
 import { until } from "../testing/app.ts";
 import { seedOrder } from "../testing/orders.ts";
 import { seedAccount, resetLedger, TEST_PAYTO } from "../testing/x402.ts";
@@ -447,7 +447,7 @@ describe("runOutbox", () => {
         const drop = withTx(db.pool, (c) => dropPendingPaidEvent(c, s.id, "voided")).then(
             (v) => (dropped = v),
         );
-        await new Promise((res) => setTimeout(res, 200));
+        await until(async () => dropped !== undefined || (await lockWaits(db.pool)) > 0, 2_000);
         expect(dropped).toBeUndefined();
         release();
         await Promise.all([run, drop]);

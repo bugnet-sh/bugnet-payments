@@ -408,11 +408,14 @@ describe("public order routes", () => {
         const port = new URL(app.publicOrigin).port;
         const sock = connect(Number(port), "127.0.0.1");
         await new Promise((resolve) => sock.once("connect", resolve));
-        sock.write(
-            `POST /o/${order.id} HTTP/1.1\r\nHost: x\r\nx-forwarded-for: ${freshIp()}\r\n` +
-                "Content-Length: 100\r\n\r\nabc",
+        // The FIN follows the flushed bytes, so the server sees the head and part of the body
+        await new Promise<void>((resolve, reject) =>
+            sock.write(
+                `POST /o/${order.id} HTTP/1.1\r\nHost: x\r\nx-forwarded-for: ${freshIp()}\r\n` +
+                    "Content-Length: 100\r\n\r\nabc",
+                (err) => (err ? reject(err) : resolve()),
+            ),
         );
-        await new Promise((resolve) => setTimeout(resolve, 50));
         sock.destroy();
         await vi.waitFor(() => {
             expect(app.log.lines.some((l) => l["msg"] === "client hung up mid-body")).toBe(true);

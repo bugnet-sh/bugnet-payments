@@ -23,7 +23,8 @@ import type { RouterClient } from "../router/client.ts";
 import type { OrderRow } from "../orders/types.ts";
 import { usdcAta } from "../solana/accounts.ts";
 import { MEMO_PROGRAM, TOKEN_PROGRAM, USDC_MINT } from "../solana/constants.ts";
-import { testDb, type TestDb } from "../testing/db.ts";
+import { until } from "../testing/app.ts";
+import { lockWaits, testDb, type TestDb } from "../testing/db.ts";
 import { watchDeadlines } from "../testing/deadlines.ts";
 import {
     createFakeRpc,
@@ -2102,7 +2103,13 @@ describe("hot refund groups and the mirror", () => {
         const executor = runRefunds(deps(rpc, later(30_000)), "allowance");
         await inRpc;
         const mirror = matchInTx(db.pool, outgoing(SIG(40), SOURCE, 6_000n), matchDeps);
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        let ended = false;
+        void mirror.then(
+            () => (ended = true),
+            () => (ended = true),
+        );
+        // The mirror reaches the rows the executor holds through its call, or ends first
+        await until(async () => ended || (await lockWaits(db.pool)) > 0, 5_000);
         release();
         const [tick, matched] = await Promise.all([executor, mirror]);
         expect(tick.confirmed).toBe(1);

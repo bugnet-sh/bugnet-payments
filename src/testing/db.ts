@@ -43,6 +43,15 @@ export async function testDb(): Promise<TestDb> {
     };
 }
 
+// Backends of this database blocked on a lock, such as a row another transaction holds
+export async function lockWaits(pool: pg.Pool): Promise<number> {
+    const r = await pool.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity
+         where datname = current_database() and wait_event_type = 'Lock'`,
+    );
+    return r.rows[0]!.n;
+}
+
 async function dropDatabase(adminUrl: string, name: string): Promise<void> {
     const admin = createPool(adminUrl);
     try {

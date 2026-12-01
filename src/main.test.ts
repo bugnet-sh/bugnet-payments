@@ -55,12 +55,46 @@ import { resetMirrorState } from "./x402/mirror.ts";
 import { parseIndex } from "./x402/index-file.ts";
 import { readTail } from "./x402/tail.ts";
 
-const slowListener = vi.hoisted(() => ({ ms: 0 }));
+const slowListener = vi.hoisted(() => ({ ms: 0, starts: [] as Promise<unknown>[] }));
 const pacedJobs = vi.hoisted(() => [] as string[]);
+// Lets a test await the next run of an every job, or the stop of its schedule
+const jobHooks = vi.hoisted(() => {
+    const runs = new Map<string, ((run: Promise<unknown>) => void)[]>();
+    const stops = new Map<string, (() => void)[]>();
+    const add = <T>(waiting: Map<string, T[]>, name: string, waiter: T) =>
+        waiting.set(name, [...(waiting.get(name) ?? []), waiter]);
+    const take = <T>(waiting: Map<string, T[]>, name: string): T[] => {
+        const list = waiting.get(name) ?? [];
+        waiting.delete(name);
+        return list;
+    };
+    return {
+        ran(name: string, run: Promise<unknown>): Promise<unknown> {
+            for (const waiter of take(runs, name)) waiter(run);
+            return run;
+        },
+        stopped(name: string): void {
+            for (const waiter of take(stops, name)) waiter();
+        },
+        // The run as a field, so awaiting the start does not wait for the run
+        started: (name: string) =>
+            new Promise<{ run: Promise<unknown> }>((resolve) =>
+                add(runs, name, (run: Promise<unknown>) => resolve({ run })),
+            ),
+        nextStop: (name: string) => new Promise<void>((resolve) => add(stops, name, resolve)),
+    };
+});
 vi.mock("./jobs/every.ts", async (importOriginal) => {
     const real = await importOriginal<typeof import("./jobs/every.ts")>();
     return {
         ...real,
+        every: (...[ms, name, fn, log]: Parameters<typeof real.every>) => {
+            const stop = real.every(ms, name, () => jobHooks.ran(name, fn()), log);
+            return () => {
+                stop();
+                jobHooks.stopped(name);
+            };
+        },
         paced: (
             name: string,
             ...rest: Parameters<typeof real.paced> extends [string, ...infer R] ? R : never
@@ -74,9 +108,13 @@ vi.mock("./x402/listener.ts", async (importOriginal) => {
     const real = await importOriginal<typeof import("./x402/listener.ts")>();
     return {
         ...real,
-        startSignerListener: async (...args: Parameters<typeof real.startSignerListener>) => {
-            await new Promise((r) => setTimeout(r, slowListener.ms));
-            return real.startSignerListener(...args);
+        startSignerListener: (...args: Parameters<typeof real.startSignerListener>) => {
+            const started = (async () => {
+                await new Promise((r) => setTimeout(r, slowListener.ms));
+                return real.startSignerListener(...args);
+            })();
+            slowListener.starts.push(started);
+            return started;
         },
     };
 });
@@ -212,6 +250,14 @@ function health(port: number): Promise<Response> {
 
 async function answersHealth(port: number): Promise<boolean> {
     return (await health(port).catch(() => null))?.status === 200;
+}
+
+// Runs that start after this call, one after another, as an every job never overlaps its runs
+async function afterRuns(name: string, count: number): Promise<void> {
+    for (let i = 0; i < count; i++) {
+        const { run } = await jobHooks.started(name);
+        await run.catch(() => undefined);
+    }
 }
 
 function postEvent(port: number): Promise<Response> {
@@ -548,7 +594,7 @@ describe("startService", () => {
             settings: testSettings({
                 router: { event_public_key: "" },
                 refunds: { enabled: false },
-                jobs: { refunds_every: "20ms" },
+                jobs: { refunds_every: "20ms", sweep_every: "20ms" },
             }),
             secrets,
             rpc,
@@ -558,7 +604,8 @@ describe("startService", () => {
             const res = await postEvent(s.internalPort);
             expect(res.status).toBe(503);
             expect(await res.json()).toEqual({ error: "events_disabled" });
-            await new Promise((resolve) => setTimeout(resolve, 200));
+            // A refunds job on the same schedule would have ticked by the third sweep
+            await afterRuns("sweep", 3);
         } finally {
             await s.stop();
         }
@@ -597,10 +644,14 @@ describe("startService", () => {
         let stopped = false;
         try {
             await until(async () => rpc.calls.getEpochInfo === 1, 5_000);
+            const schedulesStopped = jobHooks.nextStop("sweep");
             void s.stop().then(() => {
                 stopped = true;
             });
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            await schedulesStopped;
+            // A stop that went on past the running job would have closed both ports by now
+            expect((await health(s.internalPort)).status).toBe(200);
+            expect((await health(s.publicPort)).status).toBe(200);
             expect(stopped).toBe(false);
         } finally {
             release();
@@ -621,21 +672,24 @@ describe("startService", () => {
             getEpochInfo: () => held.then(() => epochAt(1_000n)),
             getSignatureStatuses: () => ({ value: [null] }),
         });
+        // The first tick, which waits behind the held run at start
+        const tick = jobHooks.started("reconcile");
         const s = await startService({
             settings: testSettings({ jobs: { reconcile_every: "20ms" } }),
             secrets,
             rpc,
             log: silentLog,
         });
+        let queued: Promise<unknown> | undefined;
         try {
             await until(async () => rpc.calls.getEpochInfo === 1, 5_000);
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            ({ run: queued } = await tick);
             void s.stop();
         } finally {
             release();
             await s.stop();
         }
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await queued;
         expect(rpc.calls.getEpochInfo).toBe(1);
     });
 
@@ -1413,7 +1467,7 @@ describe("x402 wiring", () => {
         try {
             expect(s.x402Port).toBeNull();
             writeFileSync(certPath, readFileSync(pki.serverCert));
-            await new Promise((r) => setTimeout(r, 200)); // the TLS check runs every 20ms
+            await afterRuns("x402_tls_check", 1);
             expect((await terms()).enabled).toBe(false);
             process.emit("SIGHUP");
             await until(async () => (await terms()).enabled, 2_000);
@@ -1448,12 +1502,12 @@ describe("x402 wiring", () => {
         try {
             expect(s.x402Port).not.toBeNull();
             writeFileSync(certPath, "half a certifi");
-            await new Promise((r) => setTimeout(r, 200)); // the TLS check runs every 20ms
+            await afterRuns("x402_tls_check", 1);
             expect((await terms()).enabled).toBe(true);
             expect(drift()).toEqual([]);
             shift = 11 * 60_000;
             await until(async () => drift().length > 0, 2_000);
-            await new Promise((r) => setTimeout(r, 100));
+            await afterRuns("x402_tls_check", 3);
             expect(drift()).toHaveLength(1);
             expect(drift()[0]?.problem).toBe(
                 "tls files on disk differ from the loaded copy: send SIGHUP",
@@ -1537,10 +1591,13 @@ describe("x402 wiring", () => {
         });
         writeFileSync(certPath, readFileSync(pki.serverCert));
         slowListener.ms = 400;
+        slowListener.starts.length = 0;
         try {
             process.emit("SIGHUP");
             await s.stop();
-            await new Promise((r) => setTimeout(r, 800));
+            // A listener stop left opening would be serving once its start ends
+            expect(slowListener.starts).toHaveLength(1);
+            await Promise.allSettled(slowListener.starts);
         } finally {
             slowListener.ms = 0;
         }
