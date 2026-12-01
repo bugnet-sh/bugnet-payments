@@ -79,6 +79,11 @@ The listeners keep their defaults, `127.0.0.1:8447` and `127.0.0.1:8450`, and `p
 `bugnet-payments`, is not a role name. `router.url` must be https unless its host is loopback,
 since every router call carries `BUGNET_PAYMENTS_ROUTER_TOKEN`.
 
+`minutes_claim` (paid windows, `minutes` on start tokens) stays at its default, `false`, until the
+router that decodes the `minutes` claim is live; section 10, **The router**, gives the order. While
+it is off, a `POST /v1/orders` that names `minutes` is answered
+`{"status":"refused","reason":"minutes_not_enabled"}` (HTTP 200) and no order is made.
+
 **Deposits** (paying by sending USDC to a per-order address; design
 `docs/superpowers/specs/2026-11-10-direct-transfer-design.md`). The install step adds, once:
 
@@ -245,9 +250,10 @@ Run the `pnpm cli` commands in a checkout whose `.env` holds the production keys
 - Router `wallets.facilitator_addresses = ["<fee_payer address>"]` (the `fee_payer=` line of
   `--pubkeys`), so the router never counts our fee payer as a user. Production's `router.toml`
   lists it.
-- Every `[router]` switch of section 2 is on in production. Each new claim switch goes on only
-  after the router that decodes the claim is live, because the router decodes tokens strictly and
-  refuses a claim it does not know (section 10, **The router**).
+- Every `[router]` switch of section 2 is on in production, except `minutes_claim` until its
+  router ships. Each new claim switch goes on only after the router that decodes the claim is
+  live, because the router decodes tokens strictly and refuses a claim it does not know
+  (section 10, **The router**).
 
 ## 6. RPC
 
@@ -387,9 +393,35 @@ from this release's install step on:
 
 **Rollback below a `[router]` key.** The same strict decode holds for the router switches. Before
 a rollback to a release older than the one that added the key, remove the key from
-`payments.toml`: `fee_claim` (added with `feat/fee-claim`) and `token_issued_at` (added in
-1b97f3a). Otherwise the older release fails its boot check with `unknown key router.<name>`, after
-`--start` has already stopped the running one.
+`payments.toml`: `minutes_claim` (added with `feat/order-minutes`), `fee_claim` (added with
+`feat/fee-claim`) and `token_issued_at` (added in 1b97f3a). Otherwise the older release fails its
+boot check with `unknown key router.<name>`, after `--start` has already stopped the running one.
+
+**Rollback below the order-minutes release.** Migration 00008's `orders.minutes` column stays and
+does no harm to an older release, which never writes it. The danger is the requests: a release
+below this one (f88af40 and older) parses `POST /v1/orders` without strict keys, so it strips
+`minutes` from a window's order. It takes the window's price, signs no `minutes` claim, and the
+router starts only the package's own 10 minutes, with no refund of the rest. So, in this order:
+
+1. Set the gateway's `[payments] windows = false` and deploy the gateway. It stays off for as long
+   as any Payments release below this one runs.
+2. Set `minutes_claim = false` and restart this release. It then refuses every order that holds
+   minutes with `minutes_not_enabled`, so none is paid through the gateway or signed, and the
+   sweeper refunds a paid one as `unredeemed`.
+3. Wait until this prints 0:
+
+    ```sh
+    sudo -u bugnet-payments psql -h /var/run/postgresql -U bugnet_payments -d bugnet_payments \
+        -Atc "select count(*) from orders where minutes is not null and (state in
+            ('unpaid', 'settling', 'paid') or (state = 'redeemed' and token_expires_at > now()))"
+    ```
+
+4. Remove the `minutes_claim` key from `payments.toml` (**Rollback below a `[router]` key**).
+5. Roll back.
+
+A paid or payment_required answer of this release names `minutes` whenever the order holds a
+window, and an older release never does, so the gateway can refuse to show a pay link for a
+windowed request whose answer lacks it.
 
 **Rollback below release 2026-11-12b.** Migration 00007's tables and checks stay and do no harm
 to the older release, which cannot finish a write-off. Roll back only when every
@@ -523,6 +555,17 @@ Set `[router] fee_claim = true` only after the router that decodes `fee_micros` 
 only on a Payments build that knows the key (an older build refuses an unknown setting). Until
 then the router refuses unknown claims, so every x402 start with a session fee would fail and be
 refunded.
+Paid windows (design `docs/superpowers/specs/2026-12-01-pay-windows-autopay-design.md` 2.3) go in
+this order: the router release that decodes and enforces the `minutes` claim, then this Payments
+release with `minutes_claim` off (migration 00008 runs at start), then `minutes_claim = true` in
+`[router]` of `payments.toml` and a restart, then the gateway's `[payments] windows = true`. Until
+the switch is on, a request naming `minutes` is refused `minutes_not_enabled`, so nobody pays for
+a window the router would cut to 10 minutes. With it on, a start order that holds minutes carries
+`"minutes": W` in its token; every other token stays byte for byte the same. A rollback goes
+the other way round: the gateway's `[payments] windows = false` and a gateway deploy first, then
+`minutes_claim = false` and a restart here, then the wait for the section 8 query to print 0, then
+the Payments rollback (section 8, **Rollback below the order-minutes release**) or the router
+rollback below the release that decodes `minutes`, whichever is needed.
 
 **Timeouts.** Egress's `payments_timeout` (3 s) must stay above `[x402] sign_timeout` (2 s), or
 egress gives up on a signature that is still being made. Check both at every deploy.

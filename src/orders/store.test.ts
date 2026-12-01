@@ -327,6 +327,41 @@ const PIN: StoredPin = {
     newPin: true,
 };
 
+describe("order minutes column", () => {
+    const fresh = async (minutes?: number | null) => {
+        const seeded = (await seedOrder(db.pool)).order;
+        return insertOrder(db.pool, {
+            id: newOrderId(),
+            kind: "start",
+            packageId: "cpu-small",
+            amountMicros: 19_855,
+            handleSha256: null,
+            description: "Bugnet sandbox, 60 min",
+            claimSha256: seeded.claimSha256,
+            claimBox: null,
+            idempotencyKey: null,
+            expiresAt: new Date("2026-12-01T12:15:00Z"),
+            payInto: "cold",
+            allowanceMicros: 0,
+            feeMicros: 0,
+            x402Setup: null,
+            ...(minutes === undefined ? {} : { minutes }),
+        });
+    };
+
+    it("stores a start's minutes and reads them back", async () => {
+        const inserted = await fresh(60);
+        expect(inserted.minutes).toBe(60);
+        expect(await findOrder(db.pool, inserted.id)).toEqual(inserted);
+    });
+
+    it("stores null when the order names no minutes", async () => {
+        expect((await fresh()).minutes).toBeNull();
+        expect((await fresh(null)).minutes).toBeNull();
+        expect((await seedOrder(db.pool)).order.minutes).toBeNull();
+    });
+});
+
 describe("x402 order columns", () => {
     it("stores and reads every new order column", async () => {
         const seeded = (await seedOrder(db.pool)).order;

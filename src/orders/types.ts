@@ -55,6 +55,8 @@ export interface OrderRow {
     x402Refusal: X402Refusal | null;
     coldTransferId: number | null;
     hotRouterRefundMicros: number;
+    // Paid minutes of a start window, null for the package's own minutes
+    minutes: number | null;
 }
 
 export type NewOrder = Pick<
@@ -73,7 +75,8 @@ export type NewOrder = Pick<
     | "allowanceMicros"
     | "feeMicros"
     | "x402Setup"
->;
+> &
+    Partial<Pick<OrderRow, "minutes">>;
 
 export interface PaymentRow {
     orderId: string;
@@ -140,6 +143,7 @@ export interface OrderRequest {
     allowanceMicros?: number;
     feeMicros?: number;
     x402?: X402Setup;
+    minutes?: number;
 }
 
 export type RefusalReason =
@@ -153,6 +157,7 @@ export type RefusalReason =
     | "payment_late"
     | "token_expired"
     | "paid_claim_required"
+    | "minutes_not_enabled"
     | X402CreateRefusal;
 
 export type OrderResult =
@@ -165,6 +170,8 @@ export type OrderResult =
           allowanceMicros: number;
           payUrl: string;
           paymentRequired: PaymentRequired;
+          // Only when the order holds a window, so a caller can tell a release that dropped it
+          minutes?: number;
       }
     | {
           status: "paid";
@@ -174,6 +181,7 @@ export type OrderResult =
           kind: "start" | "extend";
           packageId: string;
           amountMicros: number;
+          minutes?: number;
           handleSha256?: string;
           allowanceMicros?: number;
           firstUse?: boolean;

@@ -12,6 +12,8 @@ export interface OrderClaims {
     handle_sha256?: string;
     allowance_micros?: number;
     fee_micros?: number;
+    // Start tokens only, absent means the package's own minutes
+    minutes?: number;
     payer?: string;
     fee_payer?: string;
     tx?: string;
@@ -22,6 +24,7 @@ export interface OrderClaims {
 export interface ClaimSwitches {
     allowance: boolean;
     fee: boolean;
+    minutes: boolean;
 }
 
 export interface PaymentProof {
@@ -74,6 +77,11 @@ export function claimsFor(
     // The router leaves the x402 session fee out of the package share
     if (order.kind === "start" && order.feeMicros > 0 && on.fee) {
         claims.fee_micros = order.feeMicros;
+    }
+    if (order.kind === "start" && order.minutes !== null) {
+        // Without the claim the router would start only the package's own minutes of a paid window
+        if (!on.minutes) throw new Error("an order with minutes needs the minutes claim");
+        claims.minutes = order.minutes;
     }
     if (proof !== undefined) {
         claims.payer = proof.payer;

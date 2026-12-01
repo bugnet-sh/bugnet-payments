@@ -202,6 +202,16 @@ describe("parseSettings", () => {
         const s = parseSettings(`[solana]\nrecipient = "${ADDR}"\n[router]\nget_order = true`, "t");
         expect(s.router.get_order).toBe(true);
     });
+
+    it("keeps router.minutes_claim off by default and takes only a boolean", () => {
+        const router = (line: string) =>
+            parseSettings(`[solana]\nrecipient = "${ADDR}"\n[router]\n${line}`, "t").router;
+        expect(parseSettings(`[solana]\nrecipient = "${ADDR}"`, "t").router.minutes_claim).toBe(
+            false,
+        );
+        expect(router("minutes_claim = true").minutes_claim).toBe(true);
+        expect(() => router('minutes_claim = "yes"')).toThrow(/router.minutes_claim/);
+    });
 });
 
 describe("[solana.rpc] settings", () => {

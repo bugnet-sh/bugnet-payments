@@ -71,6 +71,7 @@ interface OrderDbRow extends pg.QueryResultRow {
     x402_refusal: X402Refusal | null;
     cold_transfer_id: string | number | null;
     hot_router_refund_micros: string | number;
+    minutes: number | null;
 }
 
 interface PaymentDbRow extends pg.QueryResultRow {
@@ -121,6 +122,7 @@ function toOrder(r: OrderDbRow): OrderRow {
         x402Refusal: r.x402_refusal,
         coldTransferId: r.cold_transfer_id === null ? null : Number(r.cold_transfer_id),
         hotRouterRefundMicros: Number(r.hot_router_refund_micros),
+        minutes: r.minutes,
     };
 }
 
@@ -165,8 +167,8 @@ export async function insertOrder(db: Queryable, o: NewOrder): Promise<OrderRow>
     const res = await db.query<OrderDbRow>(
         `insert into orders (id, kind, package_id, amount_micros, handle_sha256, description,
             claim_sha256, claim_box, idempotency_key, state, expires_at, pay_into,
-            allowance_micros, fee_micros, x402_setup)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'unpaid', $10, $11, $12, $13, $14::jsonb)
+            allowance_micros, fee_micros, x402_setup, minutes)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'unpaid', $10, $11, $12, $13, $14::jsonb, $15)
          returning *`,
         [
             o.id,
@@ -183,6 +185,7 @@ export async function insertOrder(db: Queryable, o: NewOrder): Promise<OrderRow>
             o.allowanceMicros,
             o.feeMicros,
             o.x402Setup === null ? null : JSON.stringify(o.x402Setup),
+            o.minutes ?? null,
         ],
     );
     return toOrder(res.rows[0]!);
