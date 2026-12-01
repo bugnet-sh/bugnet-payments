@@ -205,6 +205,8 @@ export type OrderResult =
     | {
           status: "refused";
           orderId?: string;
+          // The stored order's kind, only when the request names an order that exists
+          kind?: OrderKind;
           reason: RefusalReason;
           retryAfterSeconds?: number;
           refundPending?: boolean;

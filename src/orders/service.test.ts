@@ -199,6 +199,7 @@ describe("create and replay", () => {
         expect(b.body).toEqual({
             status: "refused",
             orderId: a.body.orderId,
+            kind: "start",
             reason: "idempotency_conflict",
         });
     });
@@ -219,6 +220,7 @@ describe("create and replay", () => {
         expect(replay.body).toEqual({
             status: "refused",
             orderId: a.body.orderId,
+            kind: "start",
             reason: "order_expired",
         });
         const byClaim = await post(app, "/v1/orders", {
@@ -228,6 +230,7 @@ describe("create and replay", () => {
         expect(byClaim.body).toEqual({
             status: "refused",
             orderId: a.body.orderId,
+            kind: "start",
             reason: "order_expired",
         });
     });
@@ -596,7 +599,12 @@ describe("redeem", () => {
             claim,
             handleSha256: "0".repeat(64),
         });
-        expect(r.body).toEqual({ status: "refused", orderId: order.id, reason: "terms_mismatch" });
+        expect(r.body).toEqual({
+            status: "refused",
+            orderId: order.id,
+            kind: "extend",
+            reason: "terms_mismatch",
+        });
         expect(await stateOf(order.id)).toBe("paid");
     });
 
@@ -621,7 +629,7 @@ describe("redeem", () => {
             ...over,
         });
         expect(r.status).toBe(200);
-        expect(r.body).toEqual({ ...want, orderId: order.id });
+        expect(r.body).toEqual({ ...want, orderId: order.id, kind: "start" });
         expect(await stateOf(order.id)).toBe("paid");
     });
 
@@ -641,6 +649,7 @@ describe("redeem", () => {
             expect(r.body).toEqual({
                 status: "refused",
                 orderId: order.id,
+                kind: "start",
                 reason: "order_closed",
             });
             expect(r.body).not.toHaveProperty("orderToken");
@@ -663,6 +672,7 @@ describe("redeem", () => {
         expect(replay.body).toEqual({
             status: "refused",
             orderId: a.body.orderId,
+            kind: "start",
             reason: "paid_claim_required",
         });
         const byId = await post(app, "/v1/orders", { ...create(), orderId: a.body.orderId });
@@ -672,7 +682,12 @@ describe("redeem", () => {
     it("answers settling to a claim holder while settling", async () => {
         const { order, claim } = await seed({ state: "settling", payer: "P" });
         const r = await post(app, "/v1/orders", { orderId: order.id, claim });
-        expect(r.body).toEqual({ status: "refused", orderId: order.id, reason: "settling" });
+        expect(r.body).toEqual({
+            status: "refused",
+            orderId: order.id,
+            kind: "start",
+            reason: "settling",
+        });
         const stranger = await post(app, "/v1/orders", { ...terms(order), orderId: order.id });
         expect(stranger.body.reason).toBe("paid_claim_required");
     });
@@ -691,7 +706,12 @@ describe("redeem", () => {
             paidAt: new Date(t0.getTime() + 1_000),
         });
         const r = await post(app, "/v1/orders", { orderId: order.id, claim });
-        expect(r.body).toEqual({ status: "refused", orderId: order.id, reason: "payment_late" });
+        expect(r.body).toEqual({
+            status: "refused",
+            orderId: order.id,
+            kind: "start",
+            reason: "payment_late",
+        });
         expect(await stateOf(order.id)).toBe("paid");
         expect(lateLines(order.id)).toEqual([expect.objectContaining({ level: "error" })]);
     });
@@ -711,7 +731,12 @@ describe("redeem", () => {
             tokenExpiresAt: new Date(app.now.get().getTime() - 1_000),
         });
         const r = await post(app, "/v1/orders", { orderId: order.id, claim });
-        expect(r.body).toEqual({ status: "refused", orderId: order.id, reason: "token_expired" });
+        expect(r.body).toEqual({
+            status: "refused",
+            orderId: order.id,
+            kind: "start",
+            reason: "token_expired",
+        });
         expect(await stateOf(order.id)).toBe("redeemed");
     });
 
@@ -723,9 +748,14 @@ describe("redeem", () => {
     ] as const)("refuses a claim holder of a %s order", async (state, reason) => {
         const { order, claim } = await seedPaid({ state });
         const r = await post(app, "/v1/orders", { orderId: order.id, claim });
-        expect(r.body).toEqual({ status: "refused", orderId: order.id, reason });
+        expect(r.body).toEqual({ status: "refused", orderId: order.id, kind: "start", reason });
         const stranger = await post(app, "/v1/orders", { ...terms(order), orderId: order.id });
-        expect(stranger.body).toEqual({ status: "refused", orderId: order.id, reason });
+        expect(stranger.body).toEqual({
+            status: "refused",
+            orderId: order.id,
+            kind: "start",
+            reason,
+        });
     });
 });
 
@@ -769,6 +799,7 @@ describe("x402 payment from _meta", () => {
         expect(replay.body).toEqual({
             status: "refused",
             orderId: created.orderId,
+            kind: "start",
             reason: "paid_claim_required",
         });
     });
@@ -784,6 +815,7 @@ describe("x402 payment from _meta", () => {
         expect(replay.body).toEqual({
             status: "refused",
             orderId: created.orderId,
+            kind: "start",
             reason: "paid_claim_required",
         });
         expect(await stateOf(created.orderId)).toBe("paid");
@@ -803,6 +835,7 @@ describe("x402 payment from _meta", () => {
         expect(r.body).toEqual({
             status: "refused",
             orderId: created.orderId,
+            kind: "start",
             reason: "paid_claim_required",
         });
     });
@@ -817,6 +850,7 @@ describe("x402 payment from _meta", () => {
         expect(r.body).toMatchObject({
             status: "refused",
             orderId: created.orderId,
+            kind: "start",
             reason: "payment_invalid",
         });
         expect(await stateOf(created.orderId)).toBe("unpaid");
@@ -908,6 +942,7 @@ describe("order minutes", () => {
         expect(r.body).toEqual({
             status: "refused",
             orderId: order.id,
+            kind: "start",
             reason: "minutes_not_enabled",
         });
         expect(await stateOf(order.id)).toBe("paid");
@@ -919,6 +954,7 @@ describe("order minutes", () => {
         expect(ask.body).toEqual({
             status: "refused",
             orderId: unpaid.order.id,
+            kind: "start",
             reason: "minutes_not_enabled",
         });
     });
@@ -935,6 +971,7 @@ describe("order minutes", () => {
         const refusal = {
             status: "refused",
             orderId: created.orderId,
+            kind: "start",
             reason: "minutes_not_enabled",
         };
         expect((await post(app, "/v1/orders", { payment: p })).body).toEqual(refusal);
@@ -1047,6 +1084,7 @@ describe("order minutes", () => {
             expect(other.body).toEqual({
                 status: "refused",
                 orderId: a.body.orderId,
+                kind: "start",
                 reason: "idempotency_conflict",
             });
             const plain = await post(
@@ -1062,6 +1100,7 @@ describe("order minutes", () => {
             expect(windowed.body).toEqual({
                 status: "refused",
                 orderId: plain.body.orderId,
+                kind: "start",
                 reason: "idempotency_conflict",
             });
         });
@@ -1084,6 +1123,7 @@ describe("order minutes", () => {
                 expect(r.body).toEqual({
                     status: "refused",
                     orderId: seeded.order.id,
+                    kind: "start",
                     reason: "terms_mismatch",
                 });
                 expect(await stateOf(seeded.order.id)).toBe("paid");
@@ -1193,6 +1233,7 @@ describe("payment_required expiresAt", () => {
         expect(s.body).toEqual({
             status: "refused",
             orderId: settling.order.id,
+            kind: "start",
             reason: "settling",
         });
         const late = await seed({ expiresAt: after(-1) });
@@ -1200,8 +1241,113 @@ describe("payment_required expiresAt", () => {
         expect(r.body).toEqual({
             status: "refused",
             orderId: late.order.id,
+            kind: "start",
             reason: "order_expired",
         });
+    });
+});
+
+describe("refusals name the stored kind", () => {
+    it("adds the stored kind after orderId on order_expired", async () => {
+        const created = await post(app, "/v1/orders", create());
+        app.now.set(after(15 * 60_000));
+        const r = await post(app, "/v1/orders", {
+            orderId: created.body.orderId,
+            claim: created.body.claim,
+        });
+        expect(r.body).toEqual({
+            status: "refused",
+            reason: "order_expired",
+            orderId: created.body.orderId,
+            kind: "start",
+        });
+        expect(Object.keys(r.body)).toEqual(["status", "reason", "orderId", "kind"]);
+        const allowance = await seedAllowanceOrder(app.pool, {
+            handleSha256: newHandle(),
+            state: "expired",
+        });
+        const a = await post(app, "/v1/orders", {
+            orderId: allowance.order.id,
+            claim: allowance.claim,
+        });
+        expect(a.body).toEqual({
+            status: "refused",
+            reason: "order_expired",
+            orderId: allowance.order.id,
+            kind: "allowance",
+        });
+    });
+
+    it("adds it on order_closed", async () => {
+        const { order, claim } = await seed({
+            kind: "extend",
+            packageId: "ext-10m",
+            handleSha256: HANDLE,
+            state: "refunded",
+        });
+        const r = await post(app, "/v1/orders", { orderId: order.id, claim });
+        expect(r.body).toEqual({
+            status: "refused",
+            reason: "order_closed",
+            orderId: order.id,
+            kind: "extend",
+        });
+    });
+
+    it("adds it on settling", async () => {
+        const { order, claim } = await seed({ state: "settling" });
+        const r = await post(app, "/v1/orders", { orderId: order.id, claim });
+        expect(r.body).toEqual({
+            status: "refused",
+            reason: "settling",
+            orderId: order.id,
+            kind: "start",
+        });
+    });
+
+    it("adds it on terms_mismatch and paid_claim_required", async () => {
+        const { order, claim } = await seedPaid({
+            kind: "extend",
+            packageId: "ext-10m",
+            handleSha256: HANDLE,
+        });
+        const mismatch = await post(app, "/v1/orders", {
+            orderId: order.id,
+            claim,
+            amountMicros: 10_001,
+        });
+        expect(mismatch.body).toEqual({
+            status: "refused",
+            reason: "terms_mismatch",
+            orderId: order.id,
+            kind: "extend",
+        });
+        const stranger = await post(app, "/v1/orders", { ...terms(order), orderId: order.id });
+        expect(stranger.body).toEqual({
+            status: "refused",
+            reason: "paid_claim_required",
+            orderId: order.id,
+            kind: "extend",
+        });
+    });
+
+    it("adds no kind when the request identifies no stored order", async () => {
+        const unknown = newOrderId();
+        expect((await post(app, "/v1/orders", { ...create(), orderId: unknown })).body).toEqual({
+            status: "refused",
+            reason: "order_unknown",
+            orderId: unknown,
+        });
+        expect((await post(app, "/v1/orders", { ...create(), orderId: "ord_X" })).body).toEqual({
+            status: "refused",
+            reason: "order_unknown",
+        });
+        expect((await post(app, "/v1/orders", create({ minutes: 60 }))).body).toEqual({
+            status: "refused",
+            reason: "minutes_not_enabled",
+        });
+        const bad = await post(app, "/v1/orders", create({ amountMicros: 0 }));
+        expect(JSON.stringify(bad.body)).toBe('{"status":"refused","reason":"bad_request"}');
     });
 });
 
@@ -1534,6 +1680,7 @@ describe("x402 orders", () => {
         expect(r.body).toEqual({
             status: "refused",
             orderId: first.body.orderId,
+            kind: "start",
             reason: "terms_mismatch",
         });
     });
@@ -1634,6 +1781,7 @@ describe("x402 settle gate on the paid retry", () => {
                 status: "refused",
                 reason: "x402_paused",
                 orderId: created.body.orderId,
+                kind: "allowance",
                 retryAfterSeconds: 30,
                 charged: false,
             });
@@ -1910,6 +2058,7 @@ describe("x402 answers", () => {
         expect(await ask()).toEqual({
             status: "refused",
             orderId: order.id,
+            kind: "allowance",
             reason: "allowance_ceiling",
             refundPending: true,
         });
@@ -1920,6 +2069,7 @@ describe("x402 answers", () => {
         expect(await ask()).toEqual({
             status: "refused",
             orderId: order.id,
+            kind: "allowance",
             reason: "allowance_ceiling",
             refundPending: false,
         });
@@ -1972,6 +2122,7 @@ describe("x402 answers", () => {
             expect(r.body).toEqual({
                 status: "refused",
                 orderId: order.id,
+                kind: "allowance",
                 reason: "x402_paused",
                 retryAfterSeconds: 30,
                 charged: false,
@@ -2010,16 +2161,19 @@ describe("x402 answers", () => {
         expect((await retry(repriced, { orderId: order.id, claim })).body).toEqual({
             status: "refused",
             orderId: order.id,
+            kind: "allowance",
             reason: "terms_mismatch",
         });
         expect((await retry(repriced, { idempotencyKey: KEY2 })).body).toEqual({
             status: "refused",
             orderId: order.id,
+            kind: "allowance",
             reason: "idempotency_conflict",
         });
         expect((await retry(reprobed, { idempotencyKey: KEY2 })).body).toEqual({
             status: "refused",
             orderId: order.id,
+            kind: "allowance",
             reason: "paid_claim_required",
         });
     });
