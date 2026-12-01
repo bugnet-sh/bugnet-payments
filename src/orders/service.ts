@@ -220,7 +220,7 @@ export async function handleOrderRequest(
     const parsed = requestSchema(d.settings.orders.max_amount_micros).safeParse(body);
     if (!parsed.success) return refused("bad_request");
     const r = parsed.data;
-    // Until the router signs and enforces minutes, a window would be paid for and not granted
+    // Until the router decodes and enforces minutes, a window would be paid for and not granted
     if (r.minutes !== undefined && !d.settings.router.minutes_claim) {
         return refused("minutes_not_enabled");
     }

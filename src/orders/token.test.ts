@@ -285,7 +285,7 @@ const routerHasFee = ((): boolean => {
         return false;
     }
 })();
-// The router that decodes minutes is built after this, so a router without it must refuse the claim
+// A router that decodes tokens strictly and has no minutes field refuses the claim
 const routerHasMinutes = ((): boolean => {
     try {
         return readFileSync(join(router, "internal/ordertoken/ordertoken.go"), "utf8").includes(
