@@ -377,9 +377,14 @@ describe("payWithWallet", () => {
         ]);
     });
 
-    it.each(["too_many_attempts", "payer_busy", "payer_rate_limited", "too_many_requests"])(
+    it.each([
+        ["too_many_attempts", 5_000],
+        ["payer_busy", 0],
+        ["payer_rate_limited", 5_000],
+        ["too_many_requests", 5_000],
+    ])(
         "answers a 429 %s as unavailable with its Retry-After, never as a refusal",
-        async (reason) => {
+        async (reason, payAfterMs) => {
             const { w, f, sleep } = harness({
                 submit: () =>
                     json(
@@ -390,7 +395,7 @@ describe("payWithWallet", () => {
             });
             const result = await payWithWallet({ fetch: f, wallet: w, orderUrl, sleep });
             expect(result).toEqual({ unavailable: reason, retryAfterSeconds: 5 });
-            expect(pageStep(result).payAfterMs).toBe(reason === "payer_busy" ? 0 : 5_000);
+            expect(pageStep(result).payAfterMs).toBe(payAfterMs);
         },
     );
 

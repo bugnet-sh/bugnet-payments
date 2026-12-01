@@ -26,6 +26,9 @@ afterAll(async () => {
     await db.close();
 });
 
+// A check violation on the named constraint
+const refused = (constraint: string): Failure => ({ code: "23514", constraint });
+
 async function failure(p: Promise<unknown>): Promise<Failure> {
     try {
         await p;
@@ -145,7 +148,7 @@ describe("migration 00003", () => {
         }
     });
 
-    it.each<[string, RawOrder, string | null]>([
+    it.each<[string, RawOrder, Failure]>([
         ["start, cold", { amount: 10_000 }, null],
         [
             "start into the hot wallet",
@@ -174,19 +177,19 @@ describe("migration 00003", () => {
                 fee: 3_000,
                 amount: 1_004_000,
             },
-            "orders_allowance_check",
+            refused("orders_allowance_check"),
         ],
         [
             "extend with allowance 1",
             { kind: "extend", handle: HANDLE, allowance: 1 },
-            "orders_allowance_check",
+            refused("orders_allowance_check"),
         ],
         [
             "start into the hot wallet with allowance 0",
             { payInto: "allowance" },
-            "orders_allowance_check",
+            refused("orders_allowance_check"),
         ],
-        ["start with a fee and no allowance", { fee: 3_000 }, "orders_allowance_check"],
+        ["start with a fee and no allowance", { fee: 3_000 }, refused("orders_allowance_check")],
         [
             "allowance without a handle",
             {
@@ -196,13 +199,11 @@ describe("migration 00003", () => {
                 fee: 3_000,
                 amount: 1_003_000,
             },
-            "orders_handle_check",
+            refused("orders_handle_check"),
         ],
-        ["start with a handle", { handle: HANDLE }, "orders_handle_check"],
-    ])("orders_allowance_check vectors: %s", async (_, o, constraint) => {
-        expect(await failure(rawOrder(o))).toEqual(
-            constraint === null ? null : { code: "23514", constraint },
-        );
+        ["start with a handle", { handle: HANDLE }, refused("orders_handle_check")],
+    ])("orders_allowance_check vectors: %s", async (_, o, expected) => {
+        expect(await failure(rawOrder(o))).toEqual(expected);
     });
 
     it("refund kinds and wallets", async () => {
