@@ -193,9 +193,19 @@ function hasTerms(r: OrderRequest): boolean {
     return REQUIRED_CREATE_FIELDS.every((t) => r[t] !== undefined);
 }
 
-function refused(reason: RefusalReason, orderId?: string, retryAfterSeconds?: number): Refused {
+function refused(reason: RefusalReason, orderId?: string): Refused {
     const out: Refused = { status: "refused", reason };
     if (orderId !== undefined) out.orderId = orderId;
+    return out;
+}
+
+// The stored kind tells a caller which paid tool opens a new order once this one lapses
+function refusedFor(
+    o: Pick<OrderRow, "id" | "kind">,
+    reason: RefusalReason,
+    retryAfterSeconds?: number,
+): Refused {
+    const out: Refused = { status: "refused", reason, orderId: o.id, kind: o.kind };
     if (retryAfterSeconds !== undefined) out.retryAfterSeconds = retryAfterSeconds;
     return out;
 }
@@ -317,11 +327,11 @@ async function answerFound(
     via: PaidVia,
 ): Promise<OrderResult> {
     if (termsDiffer(r, order)) {
-        return refused(idempotencyHit ? "idempotency_conflict" : "terms_mismatch", order.id);
+        return refusedFor(order, idempotencyHit ? "idempotency_conflict" : "terms_mismatch");
     }
     // A window stored while the switch was on is neither paid nor signed while it is off
     if (order.minutes !== null && !d.settings.router.minutes_claim) {
-        return refused("minutes_not_enabled", order.id);
+        return refusedFor(order, "minutes_not_enabled");
     }
     let authorized = false;
     if (r.payment !== undefined) {
@@ -330,12 +340,12 @@ async function answerFound(
             case "refused":
                 return outcome.charged === false
                     ? {
-                          ...refused(outcome.reason, order.id, outcome.retryAfterSeconds),
+                          ...refusedFor(order, outcome.reason, outcome.retryAfterSeconds),
                           charged: false,
                       }
-                    : refused(outcome.reason, order.id, outcome.retryAfterSeconds);
+                    : refusedFor(order, outcome.reason, outcome.retryAfterSeconds);
             case "settling":
-                return refused("settling", order.id);
+                return refusedFor(order, "settling");
             case "paid":
                 authorized = true;
                 break;
@@ -345,7 +355,7 @@ async function answerFound(
         }
     }
     if (r.claim !== undefined) {
-        if (!claimMatches(r.claim, order.claimSha256)) return refused("claim_mismatch", order.id);
+        if (!claimMatches(r.claim, order.claimSha256)) return refusedFor(order, "claim_mismatch");
         authorized = true;
     }
     // A payment just moved the order on, so the stored row decides from here
@@ -388,9 +398,9 @@ async function unpaidAnswer(
 async function closedAnswer(db: Queryable, o: OrderRow): Promise<Refused> {
     if (o.x402Refusal !== null && ["refunding", "refunded", "manual"].includes(o.state)) {
         const done = await groupComplete(db, o.id, "full");
-        return { ...refused(o.x402Refusal, o.id), refundPending: !done };
+        return { ...refusedFor(o, o.x402Refusal), refundPending: !done };
     }
-    return refused(o.state === "expired" ? "order_expired" : "order_closed", o.id);
+    return refusedFor(o, o.state === "expired" ? "order_expired" : "order_closed");
 }
 
 async function answerUnauthorized(
@@ -401,8 +411,8 @@ async function answerUnauthorized(
     switch (o.state) {
         case "unpaid": {
             const at = await unpaidAnswer(d, o);
-            if (at === "expired") return refused("order_expired", o.id);
-            if (at === "settling") return refused("settling", o.id);
+            if (at === "expired") return refusedFor(o, "order_expired");
+            if (at === "settling") return refusedFor(o, "settling");
             const claim =
                 idempotencyHit && o.claimBox !== null
                     ? openClaim(d.claimKey, o.id, o.claimBox)
@@ -412,7 +422,7 @@ async function answerUnauthorized(
         case "settling":
         case "paid":
         case "redeemed":
-            return refused("paid_claim_required", o.id);
+            return refusedFor(o, "paid_claim_required");
         default:
             return closedAnswer(d.pool, o);
     }
@@ -426,12 +436,12 @@ async function answerAuthorized(
     switch (o.state) {
         case "unpaid": {
             const at = await unpaidAnswer(d, o);
-            if (at === "expired") return refused("order_expired", o.id);
-            if (at === "settling") return refused("settling", o.id);
+            if (at === "expired") return refusedFor(o, "order_expired");
+            if (at === "settling") return refusedFor(o, "settling");
             return paymentRequired(d, o);
         }
         case "settling":
-            return refused("settling", o.id);
+            return refusedFor(o, "settling");
         case "paid":
         case "redeemed":
             return o.kind === "allowance"
@@ -455,7 +465,7 @@ async function redeem(d: OrderServiceDeps, id: string, retryStale: boolean): Pro
                     // Unreachable, payOrder records paid_at only before the order expires
                     if (o.paidAt !== null && o.paidAt.getTime() > o.expiresAt.getTime()) {
                         d.log.error("impossible late payment", { orderId: id });
-                        return refused("payment_late", id);
+                        return refusedFor(o, "payment_late");
                     }
                     const tokenExpiresAt = new Date(now.getTime() + d.settings.orders.token_ttl);
                     await setOrderState(c, id, "paid", "redeemed", {
@@ -468,7 +478,7 @@ async function redeem(d: OrderServiceDeps, id: string, retryStale: boolean): Pro
                 case "redeemed":
                     return o.tokenExpiresAt !== null && o.tokenExpiresAt.getTime() > now.getTime()
                         ? paid(d, c, o, o.tokenExpiresAt, o.redeemedAt)
-                        : refused("token_expired", id);
+                        : refusedFor(o, "token_expired");
                 default:
                     // Paid and redeemed orders only move on to refunding, refunded or manual
                     return closedAnswer(c, o);
