@@ -398,17 +398,30 @@ a rollback to a release older than the one that added the key, remove the key fr
 boot check with `unknown key router.<name>`, after `--start` has already stopped the running one.
 
 **Rollback below the order-minutes release.** Migration 00008's `orders.minutes` column stays and
-does no harm to an older release, which never writes it. An older release would sign a window's
-token without `minutes`, so the router would start only the package's own 10 minutes of a paid
-window. First set `minutes_claim = false` and restart this release: it then refuses every order
-that holds minutes with `minutes_not_enabled`, so none is paid through the gateway or signed, and
-the sweeper refunds a paid one as `unredeemed`. Roll back only when this prints 0:
+does no harm to an older release, which never writes it. The danger is the requests: a release
+below this one (f88af40 and older) parses `POST /v1/orders` without strict keys, so it strips
+`minutes` from a window's order. It takes the window's price, signs no `minutes` claim, and the
+router starts only the package's own 10 minutes, with no refund of the rest. So, in this order:
 
-```sh
-sudo -u bugnet-payments psql -h /var/run/postgresql -U bugnet_payments -d bugnet_payments -Atc \
-    "select count(*) from orders where minutes is not null and (state in
-        ('unpaid', 'settling', 'paid') or (state = 'redeemed' and token_expires_at > now()))"
-```
+1. Set the gateway's `[payments] windows = false` and deploy the gateway. It stays off for as long
+   as any Payments release below this one runs.
+2. Set `minutes_claim = false` and restart this release. It then refuses every order that holds
+   minutes with `minutes_not_enabled`, so none is paid through the gateway or signed, and the
+   sweeper refunds a paid one as `unredeemed`.
+3. Wait until this prints 0:
+
+    ```sh
+    sudo -u bugnet-payments psql -h /var/run/postgresql -U bugnet_payments -d bugnet_payments \
+        -Atc "select count(*) from orders where minutes is not null and (state in
+            ('unpaid', 'settling', 'paid') or (state = 'redeemed' and token_expires_at > now()))"
+    ```
+
+4. Remove the `minutes_claim` key from `payments.toml` (**Rollback below a `[router]` key**).
+5. Roll back.
+
+A paid or payment_required answer of this release names `minutes` whenever the order holds a
+window, and an older release never does, so the gateway can refuse to show a pay link for a
+windowed request whose answer lacks it.
 
 **Rollback below release 2026-11-12b.** Migration 00007's tables and checks stay and do no harm
 to the older release, which cannot finish a write-off. Roll back only when every
@@ -548,8 +561,11 @@ release with `minutes_claim` off (migration 00008 runs at start), then `minutes_
 `[router]` of `payments.toml` and a restart, then the gateway's `[payments] windows = true`. Until
 the switch is on, a request naming `minutes` is refused `minutes_not_enabled`, so nobody pays for
 a window the router would cut to 10 minutes. With it on, a start order that holds minutes carries
-`"minutes": W` in its token; every other token stays byte for byte the same. A router rollback
-below that router release needs `minutes_claim = false` first, the same way.
+`"minutes": W` in its token; every other token stays byte for byte the same. A rollback goes
+the other way round: the gateway's `[payments] windows = false` and a gateway deploy first, then
+`minutes_claim = false` and a restart here, then the wait for the section 8 query to print 0, then
+the Payments rollback (section 8, **Rollback below the order-minutes release**) or the router
+rollback below the release that decodes `minutes`, whichever is needed.
 
 **Timeouts.** Egress's `payments_timeout` (3 s) must stay above `[x402] sign_timeout` (2 s), or
 egress gives up on a signature that is still being made. Check both at every deploy.
